@@ -1,5 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
-#define _WINSOCKAPI_
+﻿#define _WINSOCKAPI_
 #include <windows.h>
 #include <iostream>
 #include <fstream>
@@ -437,7 +436,8 @@ bool Config::loadConfig(const std::string& filename)
             get_double("inner_deadzone_px", 5.0) : 5.0, 0.0, 128.0));
     outer_deadzone_px = static_cast<float>(std::clamp(
         std::isfinite(get_double("outer_deadzone_px", 10.0)) ?
-            get_double("outer_deadzone_px", 10.0) : 10.0, inner_deadzone_px, 256.0));
+            get_double("outer_deadzone_px", 10.0) : 10.0,
+        static_cast<double>(inner_deadzone_px), 256.0));
     target_switch_delay_ms = std::clamp(get_long("target_switch_delay_ms", 150), 0, 5000);
     xy_ratio = std::clamp(get_long("xy_ratio", 50), 0, 100);
     prediction_lead = std::clamp(get_long("prediction_lead", 0), 0, 100);
