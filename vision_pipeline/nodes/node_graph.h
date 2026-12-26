@@ -370,7 +370,7 @@ struct Context
     std::function<ObjectData(int nodeKey, const DetectionStream&, bool lock, const Node&)> selectObject;
     std::function<bool(const ObjectData&, double multiplier, Point center)> inScope;
     std::function<double(Point, Point center, double maximumDistance, const Node&)> speedCurve;
-    std::function<Movement(Point, double, Point center, const Node&)> mouseDelta;
+    std::function<Movement(int nodeKey, Point, double, Point center, const Node&, Point calibration)> mouseDelta;
     std::function<Movement(int nodeKey, const Movement&, const Node&)> windMotion;
     std::function<Point(int nodeKey, Point, const Node&, double lookahead, bool reset)> predict;
     std::function<Point(Point)> motionCompensation;

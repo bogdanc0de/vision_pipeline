@@ -221,12 +221,30 @@ void migrateLegacySettings(Workspace& workspace, const Config& config, bool seed
                 set("snap_radius", config.snapRadius); set("near_radius", config.nearRadius);
                 set("exponent", config.speedCurveExponent); set("snap_boost", config.snapBoostFactor);
                 break;
+            case NodeKind::SharedMouseDelta:
+                set("xy_ratio", config.xy_ratio);
+                set("action_zone_width", config.action_zone_width);
+                set("action_zone_height", config.action_zone_height);
+                set("deceleration_radius_px", config.deceleration_radius_px);
+                set("deceleration_curve", config.deceleration_curve);
+                set("inner_deadzone_px", config.inner_deadzone_px);
+                set("outer_deadzone_px", config.outer_deadzone_px);
+                break;
             case NodeKind::MouseCalibration:
             case NodeKind::StabilizationProfileOutput:
             case NodeKind::MouseDelta:
             case NodeKind::MouseProfile:
                 set("fov_x", config.fovX); set("fov_y", config.fovY);
                 set("xy_ratio", config.xy_ratio);
+                if (node.kind == NodeKind::MouseDelta)
+                {
+                    set("action_zone_width", config.action_zone_width);
+                    set("action_zone_height", config.action_zone_height);
+                    set("deceleration_radius_px", config.deceleration_radius_px);
+                    set("deceleration_curve", config.deceleration_curve);
+                    set("inner_deadzone_px", config.inner_deadzone_px);
+                    set("outer_deadzone_px", config.outer_deadzone_px);
+                }
                 set("sens", profile ? profile->sens : 1); set("yaw", profile ? profile->yaw : 0.022);
                 set("pitch", profile ? profile->pitch : 0.022); set("fov_scaled", profile && profile->fovScaled);
                 set("base_fov", profile ? profile->baseFOV : 0);

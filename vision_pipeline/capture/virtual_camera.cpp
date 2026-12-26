@@ -14,7 +14,6 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "virtual_camera.h"
@@ -32,6 +31,7 @@ inline int even(int v) { return (v % 2 == 0) ? v : v + 1; }
 struct CameraCandidate
 {
     std::string displayName;
+    std::string deviceName;
     int index = -1;
     int backend = cv::CAP_ANY;
 };
@@ -212,34 +212,21 @@ std::vector<CameraCandidate> EnumerateDirectShowCandidates()
     return out;
 }
 
-void EnsureDisplayNamesAreUnique(std::vector<CameraCandidate>& list)
-{
-    std::unordered_map<std::string, int> seen;
-    for (auto& c : list)
-    {
-        if (c.displayName.empty())
-            c.displayName = "Camera " + std::to_string(c.index);
-
-        const std::string key = OtherTools::ToLowerAscii(c.displayName);
-        int& count = seen[key];
-        if (count > 0)
-        {
-            c.displayName += " [" + BackendToString(c.backend) + " #" + std::to_string(c.index) + "]";
-        }
-        ++count;
-    }
-}
-
 std::vector<CameraCandidate> EnumerateCameraCandidates()
 {
-    std::vector<CameraCandidate> out = EnumerateMediaFoundationCandidates();
-    auto directShowCandidates = EnumerateDirectShowCandidates();
+    std::vector<CameraCandidate> out = EnumerateDirectShowCandidates();
+    auto mediaFoundationCandidates = EnumerateMediaFoundationCandidates();
     out.insert(
         out.end(),
-        std::make_move_iterator(directShowCandidates.begin()),
-        std::make_move_iterator(directShowCandidates.end()));
+        std::make_move_iterator(mediaFoundationCandidates.begin()),
+        std::make_move_iterator(mediaFoundationCandidates.end()));
 
-    EnsureDisplayNamesAreUnique(out);
+    for (auto& candidate : out)
+    {
+        candidate.deviceName = candidate.displayName;
+        candidate.displayName += " [" + BackendToString(candidate.backend) +
+            " #" + std::to_string(candidate.index) + "]";
+    }
     return out;
 }
 
@@ -276,7 +263,7 @@ int ScoreAutoCameraChoice(const CameraCandidate& c)
     if (n.find("virtual") != std::string::npos)
         score += 80;
 
-    if (c.backend == cv::CAP_MSMF)
+    if (c.backend == cv::CAP_DSHOW)
         score += 500;
 
     return score;
@@ -443,6 +430,8 @@ VirtualCameraCapture::VirtualCameraCapture(
             if (TryOpenCandidate(list[idx], *cap_, verbose_))
             {
                 selectedCameraName_ = list[idx].displayName;
+                selectedDeviceName_ = list[idx].deviceName;
+                selectedBackend_ = list[idx].backend;
                 return true;
             }
         }
@@ -578,7 +567,9 @@ void VirtualCameraCapture::ReadFrames()
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     auto fpsStart = std::chrono::steady_clock::now();
+    const auto readerStartedAt = fpsStart;
     uint64_t fpsFrameStart = 0;
+    bool fallbackAttempted = false;
     cv::Mat frame;
 
     while (!stopReader_.load(std::memory_order_relaxed))
@@ -592,10 +583,32 @@ void VirtualCameraCapture::ReadFrames()
         {
             if (verbose_)
                 std::cerr << "[VirtualCamera] Reader failed: " << e.what() << std::endl;
+            if (selectedBackend_ == cv::CAP_MSMF)
+            {
+                if (!fallbackAttempted &&
+                    std::chrono::steady_clock::now() - readerStartedAt >= std::chrono::seconds(2))
+                {
+                    fallbackAttempted = true;
+                    if (TryFallbackToDirectShow())
+                        continue;
+                }
+                if (!fallbackAttempted)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    continue;
+                }
+            }
             break;
         }
         if (!readSucceeded)
         {
+            if (!fallbackAttempted && selectedBackend_ == cv::CAP_MSMF &&
+                std::chrono::steady_clock::now() - readerStartedAt >= std::chrono::seconds(2))
+            {
+                fallbackAttempted = true;
+                if (!TryFallbackToDirectShow())
+                    break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
@@ -620,6 +633,39 @@ void VirtualCameraCapture::ReadFrames()
             fpsFrameStart = count;
         }
     }
+}
+
+bool VirtualCameraCapture::TryFallbackToDirectShow()
+{
+    const auto candidates = GetCameraCandidates(false);
+    for (const auto& candidate : candidates)
+    {
+        if (candidate.backend != cv::CAP_DSHOW ||
+            !OtherTools::ContainsCaseInsensitive(candidate.deviceName, selectedDeviceName_))
+            continue;
+
+        cap_->release();
+        if (!TryOpenCandidate(candidate, *cap_, verbose_))
+            continue;
+        selectedBackend_ = candidate.backend;
+        selectedCameraName_ = candidate.displayName;
+        cap_->set(cv::CAP_PROP_FRAME_WIDTH, even(captureWidth));
+        cap_->set(cv::CAP_PROP_FRAME_HEIGHT, even(captureHeight));
+        if (captureFps_ > 0)
+            cap_->set(cv::CAP_PROP_FPS, captureFps_);
+        const int nv12 = Fourcc('N', 'V', '1', '2');
+        cap_->set(cv::CAP_PROP_FOURCC, nv12);
+        negotiatedFourcc_ = FourccToString(static_cast<int>(cap_->get(cv::CAP_PROP_FOURCC)));
+        cap_->set(cv::CAP_PROP_CONVERT_RGB, negotiatedFourcc_ == "NV12" ? 0 : 1);
+        cap_->set(cv::CAP_PROP_BUFFERSIZE, 1);
+        cap_->set(cv::CAP_PROP_READ_TIMEOUT_MSEC, 500);
+        if (verbose_)
+            std::cout << "[VirtualCamera] MSMF reader stalled; switched to DSHOW NV12" << std::endl;
+        return true;
+    }
+    if (verbose_)
+        std::cerr << "[VirtualCamera] MSMF reader stalled; DSHOW fallback unavailable" << std::endl;
+    return false;
 }
 
 cv::Mat VirtualCameraCapture::GetNextFrameCpu()

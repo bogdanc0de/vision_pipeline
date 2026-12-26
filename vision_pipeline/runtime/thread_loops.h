@@ -19,6 +19,8 @@ extern std::vector<TrackDebugInfo> g_trackerDebugTracks;
 extern int g_trackerLockedId;
 extern std::atomic<double> g_inferenceFps;
 extern std::atomic<double> g_endToEndLatencyMs;
+extern std::atomic<double> g_captureStageMs;
+extern std::atomic<double> g_trackingStageMs;
 extern std::atomic<int> g_trackingTelemetryState;
 
 void mouseThreadFunction(MouseThread& mouseThread);

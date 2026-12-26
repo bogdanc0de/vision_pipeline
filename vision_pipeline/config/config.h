@@ -35,6 +35,12 @@ public:
     bool tracker_enabled;
     float tracking_smoothing;
     float target_deadzone;
+    int action_zone_width;
+    int action_zone_height;
+    float deceleration_radius_px;
+    float deceleration_curve;
+    float inner_deadzone_px;
+    float outer_deadzone_px;
     int target_switch_delay_ms;
     int xy_ratio;
     int prediction_lead;
@@ -157,6 +163,7 @@ public:
     // Overlay
     int overlay_opacity;
     float overlay_ui_scale;
+    std::string language;
     bool overlay_sidebar_collapsed = false;
     bool local_mcp_enabled = true;
     bool overlay_exclude_from_capture;

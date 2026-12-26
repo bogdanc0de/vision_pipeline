@@ -37,6 +37,8 @@ std::atomic<bool> detection_resolution_changed{ false };
 std::atomic<int> captureFps{ 60 };
 std::atomic<double> g_inferenceFps{ 0.0 };
 std::atomic<double> g_endToEndLatencyMs{ 0.0 };
+std::atomic<double> g_captureStageMs{ 0.0 };
+std::atomic<double> g_trackingStageMs{ 0.0 };
 std::atomic<int> g_trackingTelemetryState{ 0 };
 std::mutex g_trackerDebugMutex;
 std::vector<TrackDebugInfo> g_trackerDebugTracks;
@@ -325,12 +327,16 @@ void configProfilesPersistIndependently()
     Config profiles{};
     require(profiles.loadConfig(configPath.string()),"Could not load profile test config");
     profiles.xy_ratio=12;profiles.prediction_lead=25;profiles.sticky_lock=40;
+    profiles.action_zone_width=280;profiles.deceleration_curve=2.1f;profiles.fixed_input_size=true;
     require(profiles.saveProfile(1),"Could not save the first tuning profile");
     profiles.xy_ratio=88;profiles.prediction_lead=75;profiles.sticky_lock=90;
+    profiles.action_zone_width=320;profiles.deceleration_curve=1.2f;profiles.fixed_input_size=false;
     require(profiles.saveProfile(2),"Could not save the second tuning profile");
-    require(profiles.loadProfile(1)&&profiles.xy_ratio==12&&profiles.prediction_lead==25&&profiles.sticky_lock==40,
+    require(profiles.loadProfile(1)&&profiles.xy_ratio==12&&profiles.prediction_lead==25&&profiles.sticky_lock==40&&
+        profiles.action_zone_width==280&&profiles.deceleration_curve==2.1f&&profiles.fixed_input_size,
         "Loading profile 1 did not restore its independent tuning values");
-    require(profiles.loadProfile(2)&&profiles.xy_ratio==88&&profiles.prediction_lead==75&&profiles.sticky_lock==90,
+    require(profiles.loadProfile(2)&&profiles.xy_ratio==88&&profiles.prediction_lead==75&&profiles.sticky_lock==90&&
+        profiles.action_zone_width==320&&profiles.deceleration_curve==1.2f&&!profiles.fixed_input_size,
         "Loading profile 2 did not restore its independent tuning values");
     require(!profiles.saveProfile(0)&&!profiles.loadProfile(4),"An invalid profile index was accepted");
 }
@@ -1093,17 +1099,45 @@ void trackingSmoothingAndDeadzoneApplyToSelectedPoints()
             "Target deadzone did not suppress correction at the capture center");
     }
 }
+void trackingControllerGatesAndDecelerates()
+{
+    auto mouse=makeMouse(nullptr);
+    auto node=NodeGraph::defaultNode(NodeGraph::NodeKind::MouseDelta,1);
+    node.parameters["fov_x"]=90;node.parameters["fov_y"]=90;
+    node.parameters["sens"]=1;node.parameters["yaw"]=1;node.parameters["pitch"]=1;
+    node.parameters["action_zone_width"]=300;node.parameters["action_zone_height"]=300;
+    node.parameters["deceleration_radius_px"]=80;node.parameters["deceleration_curve"]=1.8;
+    node.parameters["inner_deadzone_px"]=5;node.parameters["outer_deadzone_px"]=10;
+    const NodeGraph::Point center{160,160};
+    require(mouse->graphMouseDelta(311,160,1,center,node).steps.empty(),
+        "Targets outside the action zone generated movement");
+    const auto nearMovement=mouse->graphMouseDelta(210,160,1,center,node);
+    require(!nearMovement.steps.empty(),"Targets inside the action zone did not generate movement");
+    require(std::hypot(nearMovement.preciseCounts.x*nearMovement.pixelScaleX,
+        nearMovement.preciseCounts.y*nearMovement.pixelScaleY)<=50.001,
+        "Near-target deceleration exceeded the remaining error distance");
+    require(mouse->graphMouseDelta(164,160,1,center,node).steps.empty(),
+        "Inner lock deadzone did not stop movement");
+    require(mouse->graphMouseDelta(168,160,1,center,node).steps.empty(),
+        "Deadzone lock was released before the outer threshold");
+    require(!mouse->graphMouseDelta(171,160,1,center,node).steps.empty(),
+        "Deadzone lock was not released beyond the outer threshold");
+}
 void applicationReloadPreservesGraphSettings()
 {
     resetFixture();Config current=config;current.capture_method="duplication_api";current.ai_model="graph.onnx";current.capture_fps=91;current.arduino_port="COM4";
     const auto path=std::filesystem::temp_directory_path()/("vp_app_reload_"+std::to_string(Clock::now().time_since_epoch().count())+".ini");
     struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code error;std::filesystem::remove(path,error);}} cleanup{path};
-    {std::ofstream file(path);file<<"capture_method = udp_capture\ndetection_resolution = 640\ncapture_fps = 30\nai_model = unrelated.onnx\nfovX = 120\ntracking_smoothing = 3.5\ntarget_deadzone = 4.5\ntarget_switch_delay_ms = 350\narduino_port = COM99\ninput_method = ARDUINO\nbutton_exit = F10\nlocal_mcp_enabled = false\n[Games]\nOTHER = 10,0.05,0.05\n";}
+    {std::ofstream file(path);file<<"capture_method = udp_capture\ndetection_resolution = 640\ncapture_fps = 30\nai_model = unrelated.onnx\nfovX = 120\ntracking_smoothing = 3.5\ntarget_deadzone = 4.5\ntarget_switch_delay_ms = 350\naction_zone_width = 275\naction_zone_height = 260\ndeceleration_radius_px = 125\ndeceleration_curve = 2.2\ninner_deadzone_px = 6\nouter_deadzone_px = 12\nfixed_input_size = false\narduino_port = COM99\ninput_method = ARDUINO\nbutton_exit = F10\nlocal_mcp_enabled = false\n[Games]\nOTHER = 10,0.05,0.05\n";}
     const auto previous=current;require(current.reloadApplicationSettings(path.string()),"Application reload failed");
     require(current.capture_method=="duplication_api"&&current.detection_resolution==320&&current.capture_fps==91&&current.ai_model=="graph.onnx"&&current.fovX==previous.fovX,"Reload imported old INI values into graph-owned runtime settings");
     require(current.arduino_port=="COM99"&&current.button_exit==std::vector<std::string>{"F10"}&&!current.sameInputDeviceSettings(previous),"Application reload lost device/hotkey changes");
     require(current.tracking_smoothing==3.5f&&current.target_deadzone==4.5f&&current.target_switch_delay_ms==350,
         "Tracking control values were not reloaded from config.ini");
+    require(current.action_zone_width==275&&current.action_zone_height==260&&
+        current.deceleration_radius_px==125&&current.deceleration_curve==2.2f&&
+        current.inner_deadzone_px==6&&current.outer_deadzone_px==12&&!current.fixed_input_size,
+        "Tracking controller and fixed-input settings were not reloaded");
     require(!current.local_mcp_enabled,"Application reload re-enabled disabled MCP access");
     auto uiOnly=current;uiOnly.overlay_opacity=252;require(uiOnly.sameInputDeviceSettings(current),"An appearance change requires a device reconnect");
     current.makcu_firmware="Medius";
@@ -1201,6 +1235,7 @@ int main()
         { "tracker switch delay uses elapsed time", trackerSwitchDelayUsesElapsedTime },
         { "tracker confidence hysteresis", trackerConfidenceHysteresisRetainsOnlyTheLockedTrack },
         { "tracking smoothing and deadzone", trackingSmoothingAndDeadzoneApplyToSelectedPoints },
+        { "action zone and progressive deceleration", trackingControllerGatesAndDecelerates },
         { "application reload preserves graph settings", applicationReloadPreservesGraphSettings },
         { "physical key nodes reject synthetic feedback", physicalKeyNodesRejectInjectedMouseButtons },
         { "idle stop and device lifetime", idleStopAndDeviceLifetime },

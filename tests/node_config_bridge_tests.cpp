@@ -25,6 +25,9 @@ Config settings()
     c.kalman_compensate_detection_delay=true;c.kalman_additional_prediction_ms=-80;
     c.kalman_reset_timeout_sec=0.7f;c.prediction_futurePositions=36;c.draw_futurePositions=true;
     c.tracking_smoothing=2.5f;c.target_deadzone=8.5f;c.target_switch_delay_ms=400;
+    c.action_zone_width=280;c.action_zone_height=260;c.deceleration_radius_px=95;
+    c.deceleration_curve=2.1f;c.inner_deadzone_px=5;c.outer_deadzone_px=11;
+    c.fixed_input_size=true;
     c.minSpeedMultiplier=0.5f;c.maxSpeedMultiplier=2.0f;c.snapRadius=12;c.nearRadius=80;
     c.speedCurveExponent=10;c.snapBoostFactor=2;c.fovX=110;c.fovY=75;
     c.wind_mouse_enabled=true;c.wind_G=12;c.wind_W=8;c.wind_M=15;c.wind_D=6;
@@ -74,6 +77,30 @@ void testTrackingTuningPersistsInTrackerNode()
     const auto& persisted=first(loaded,NodeKind::TrackDetections);
     require(parameter(persisted,"tracking_smoothing")==2.5&&parameter(persisted,"target_deadzone")==8.5&&
         parameter(persisted,"target_switch_delay_ms")==400,"Graph-owned tracking tuning was overwritten or not persisted");
+}
+void testTrackingControllerAndDirectMlDefaultsMigrate()
+{
+    auto c=settings();auto workspace=defaults();migrateLegacySettings(workspace,c,true);
+    const auto& delta=first(workspace,NodeKind::MouseDelta);
+    require(parameter(delta,"action_zone_width")==280&&parameter(delta,"action_zone_height")==260,
+        "Action-zone dimensions were not migrated");
+    require(parameter(delta,"deceleration_radius_px")==95&&parameter(delta,"deceleration_curve")==2.1,
+        "Progressive deceleration settings were not migrated");
+    require(parameter(delta,"inner_deadzone_px")==5&&parameter(delta,"outer_deadzone_px")==11,
+        "Hysteresis deadzone settings were not migrated");
+    require(parameter(first(workspace,NodeKind::Inference),"fixed_input_size")==1,
+        "DirectML fixed input size was not enabled");
+    std::string encoded,error;require(serialize(workspace,encoded,error),error.c_str());
+    Workspace loaded;require(deserialize(encoded,loaded,error),error.c_str());
+    c.action_zone_width=300;c.deceleration_curve=1.2f;
+    migrateLegacySettings(loaded,c);
+    const auto& persisted=first(loaded,NodeKind::MouseDelta);
+    require(parameter(persisted,"action_zone_width")==280&&parameter(persisted,"deceleration_curve")==2.1,
+        "Serialized controller settings were overwritten after reload");
+    const auto shared=defaultNode(NodeKind::SharedMouseDelta,9001);
+    require(parameter(shared,"action_zone_width")==300&&parameter(shared,"deceleration_radius_px")==80&&
+        parameter(shared,"damping_factor")==0.08,
+        "Shared mouse-delta nodes do not expose the same controller settings");
 }
 Workspace legacyWorkspace()
 {
@@ -210,6 +237,6 @@ void testLegacyMouseProfilesBecomeDisabledCalibrationNodes()
 }
 int main()
 {
-    try{testLegacyMouseProfilesBecomeDisabledCalibrationNodes();testFreshAndPortable();testTrackingTuningPersistsInTrackerNode();testLegacyDependencies();testFullLegacyGraphAndZeroProfile();testVersionThreeAddsVisionWithoutResettingControls();testExistingGraphsGetExplicitModelsWithoutOverridingInputs();testModelInitializationRespectsBackendAndAmbiguity();testDepthModelsResolveSharedLegacyAndCustomLocations();std::cout<<"Node config migration tests passed\n";return 0;}
+    try{testLegacyMouseProfilesBecomeDisabledCalibrationNodes();testFreshAndPortable();testTrackingTuningPersistsInTrackerNode();testTrackingControllerAndDirectMlDefaultsMigrate();testLegacyDependencies();testFullLegacyGraphAndZeroProfile();testVersionThreeAddsVisionWithoutResettingControls();testExistingGraphsGetExplicitModelsWithoutOverridingInputs();testModelInitializationRespectsBackendAndAmbiguity();testDepthModelsResolveSharedLegacyAndCustomLocations();std::cout<<"Node config migration tests passed\n";return 0;}
     catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

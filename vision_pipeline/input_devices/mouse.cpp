@@ -515,22 +515,58 @@ double MouseThread::graphSpeedCurve(double pointX,double pointY,NodeGraph::Point
 }
 
 NodeGraph::Movement MouseThread::graphMouseDelta(double pointX,double pointY,double speed,
-    NodeGraph::Point center,const NodeGraph::Node& node)
+    NodeGraph::Point center,const NodeGraph::Node& node,int nodeKey,NodeGraph::Point calibration)
 {
     NodeGraph::Movement movement;
+    const double errorX=pointX-center.x,errorY=pointY-center.y;
+    const double distance=std::hypot(errorX,errorY);
+    const double actionWidth=std::clamp(NodeGraph::parameter(node,"action_zone_width"),0.0,screen_width);
+    const double actionHeight=std::clamp(NodeGraph::parameter(node,"action_zone_height"),0.0,screen_height);
+    if ((actionWidth>0.0&&std::abs(errorX)>actionWidth*0.5)||
+        (actionHeight>0.0&&std::abs(errorY)>actionHeight*0.5))
+        return movement;
+
+    const double innerRadius=std::max(0.0,NodeGraph::parameter(node,"inner_deadzone_px"));
+    const double outerRadius=std::max(innerRadius,NodeGraph::parameter(node,"outer_deadzone_px"));
+    bool& deadzoneLocked=graphDeadzoneLocks[nodeKey>=0?nodeKey:node.id];
+    if (deadzoneLocked ? distance>outerRadius : distance<=innerRadius)
+        deadzoneLocked=!deadzoneLocked;
+    if (deadzoneLocked)
+        return movement;
+
+    const bool usesCalibration=calibration.x>0.0&&calibration.y>0.0&&
+        std::isfinite(calibration.x)&&std::isfinite(calibration.y);
     const double fovX=NodeGraph::parameter(node,"fov_x"),fovY=NodeGraph::parameter(node,"fov_y");
     const double sens=NodeGraph::parameter(node,"sens"),yaw=NodeGraph::parameter(node,"yaw"),pitch=NodeGraph::parameter(node,"pitch");
     const double baseFov=NodeGraph::parameter(node,"base_fov");
     const double scale=NodeGraph::parameter(node,"fov_scaled")!=0&&baseFov>1?fovX/baseFov:1.0;
     if(!std::isfinite(pointX)||!std::isfinite(pointY)||!std::isfinite(speed)||
-        !std::isfinite(center.x)||!std::isfinite(center.y)||sens==0||yaw==0||pitch==0||fovX<=0||fovY<=0)return movement;
-    double dx=(pointX-center.x)*(fovX/std::max(1.0,screen_width))/(sens*yaw*scale)*speed;
+        !std::isfinite(center.x)||!std::isfinite(center.y)||
+        (!usesCalibration&&(sens==0||yaw==0||pitch==0||fovX<=0||fovY<=0)))return movement;
+    double dx=usesCalibration?errorX/calibration.x*speed:
+        errorX*(fovX/std::max(1.0,screen_width))/(sens*yaw*scale)*speed;
     const double verticalRatio=0.2+1.6*std::clamp(NodeGraph::parameter(node,"xy_ratio"),0.0,100.0)/100.0;
-    double dy=(pointY-center.y)*(fovY/std::max(1.0,screen_height))/(sens*pitch*scale)*speed*verticalRatio;
+    double dy=usesCalibration?errorY/calibration.y*speed*verticalRatio:
+        errorY*(fovY/std::max(1.0,screen_height))/(sens*pitch*scale)*speed*verticalRatio;
     if(NodeGraph::parameter(node,"legacy_fps")!=0 && captureFps.load()>30)
     {const double correction=30.0/captureFps.load();dx*=correction;dy*=correction;}
     if(!std::isfinite(dx)||!std::isfinite(dy))return movement;
-    const auto calibration=NodeGraph::mousePixelCalibration(node,{static_cast<double>(screen_width),static_cast<double>(screen_height)});
+    if(!usesCalibration)
+        calibration=NodeGraph::mousePixelCalibration(node,{static_cast<double>(screen_width),static_cast<double>(screen_height)});
+    const double radius=std::max(0.0,NodeGraph::parameter(node,"deceleration_radius_px"));
+    if(radius>0.0&&distance<radius)
+    {
+        const double t=std::clamp(distance/radius,0.0,1.0);
+        const double curve=std::clamp(NodeGraph::parameter(node,"deceleration_curve"),1.0,3.0);
+        const double gain=std::pow(t,curve);
+        dx*=gain;dy*=gain;
+        const double stepPixels=std::hypot(dx*calibration.x,dy*calibration.y);
+        if(std::isfinite(stepPixels)&&stepPixels>distance&&stepPixels>0.0)
+        {
+            const double scaleDown=distance/stepPixels;
+            dx*=scaleDown;dy*=scaleDown;
+        }
+    }
     movement.pixelScaleX=calibration.x;movement.pixelScaleY=calibration.y;
     movement.preciseCounts={dx,dy};movement.hasPreciseCounts=true;
     const int x=static_cast<int>(std::clamp(dx,-32767.0,32767.0)),y=static_cast<int>(std::clamp(dy,-32767.0,32767.0));
@@ -650,6 +686,7 @@ void MouseThread::releaseMouse()
 void MouseThread::resetPrediction()
 {
     graphPredictionStates.clear();
+    graphDeadzoneLocks.clear();
     graphWindStates.clear();
     clearQueuedMoves();
 

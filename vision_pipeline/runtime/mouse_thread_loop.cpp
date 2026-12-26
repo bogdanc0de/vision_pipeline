@@ -101,6 +101,13 @@ void mouseThreadFunction(MouseThread& mouseThread)
     std::unordered_map<int, PredictionCache> predictionCache;
     struct MotionCache {NodeGraph::Point input;NodeGraph::MotionData output;std::int64_t version=-1;};
     std::unordered_map<int,MotionCache> motionCache;
+    struct ControllerMotionState
+    {
+        NodeGraph::Point previous;
+        NodeGraph::Point filteredVelocity;
+        bool initialized = false;
+    };
+    std::unordered_map<int, ControllerMotionState> controllerMotion;
     double observationDelaySeconds=0;
     std::unordered_map<int, NodeGraph::Movement> windCache;
     bool inputWasCaptured = false;
@@ -111,6 +118,7 @@ void mouseThreadFunction(MouseThread& mouseThread)
         selectionStates.clear();
         predictionCache.clear();
         motionCache.clear();
+        controllerMotion.clear();
         windCache.clear();
         mouseThread.clearFuturePositions();
         mouseThread.resetPrediction();
@@ -415,8 +423,51 @@ void mouseThreadFunction(MouseThread& mouseThread)
             for(int i=1;i<=frames;++i){const auto p=NodeGraph::projectPoint(motion.position,motion.velocity,seconds+i*dt,motion.damping,motion.futureReady);points.emplace_back(p.x,p.y);}
             mouseThread.storeFuturePositions(points);
         };
-        context.mouseDelta = [&](NodeGraph::Point point,double speed,NodeGraph::Point center,const NodeGraph::Node& node) {
-            return mouseThread.graphMouseDelta(point.x,point.y,speed,center,node);
+        context.mouseDelta = [&](int nodeKey,NodeGraph::Point point,double speed,NodeGraph::Point center,const NodeGraph::Node& node,NodeGraph::Point calibration) {
+            auto& state=controllerMotion[nodeKey];
+            if(hasNewDetection)
+            {
+                if(state.initialized)
+                {
+                    const double dx=point.x-state.previous.x,dy=point.y-state.previous.y;
+                    if(std::hypot(dx,dy)>detectionResolution*0.5)
+                        state.filteredVelocity={};
+                    else
+                    {
+                        state.filteredVelocity.x=state.filteredVelocity.x*0.8+dx*0.2;
+                        state.filteredVelocity.y=state.filteredVelocity.y*0.8+dy*0.2;
+                    }
+                }
+                state.previous=point;
+                state.initialized=true;
+            }
+            auto movement=mouseThread.graphMouseDelta(point.x,point.y,speed,center,node,nodeKey,calibration);
+            if(!movement.hasPreciseCounts)return movement;
+            const double damping=std::clamp(NodeGraph::parameter(node,"damping_factor"),0.0,1.0);
+            if(damping<=0.0)return movement;
+            double stepX=movement.preciseCounts.x*movement.pixelScaleX-
+                state.filteredVelocity.x*damping;
+            double stepY=movement.preciseCounts.y*movement.pixelScaleY-
+                state.filteredVelocity.y*damping;
+            const double errorX=point.x-center.x,errorY=point.y-center.y;
+            if(stepX*errorX+stepY*errorY<0.0)
+                stepX=stepY=0.0;
+            const double stepDistance=std::hypot(stepX,stepY);
+            const double errorDistance=std::hypot(errorX,errorY);
+            if(stepDistance>errorDistance&&stepDistance>0.0)
+            {
+                const double scale=errorDistance/stepDistance;
+                stepX*=scale;stepY*=scale;
+            }
+            if(std::abs(movement.pixelScaleX)>1e-9)
+                movement.preciseCounts.x=stepX/movement.pixelScaleX;
+            if(std::abs(movement.pixelScaleY)>1e-9)
+                movement.preciseCounts.y=stepY/movement.pixelScaleY;
+            movement.steps.clear();
+            const int dx=static_cast<int>(std::clamp(std::round(movement.preciseCounts.x),-32767.0,32767.0));
+            const int dy=static_cast<int>(std::clamp(std::round(movement.preciseCounts.y),-32767.0,32767.0));
+            if(dx||dy)movement.steps.push_back({dx,dy});
+            return movement;
         };
         context.windMotion = [&](int nodeKey,const NodeGraph::Movement& movement,const NodeGraph::Node& node) {
             if(hasNewDetection)windCache[nodeKey]=mouseThread.graphWindMotion(nodeKey,movement,node);
@@ -433,7 +484,10 @@ void mouseThreadFunction(MouseThread& mouseThread)
         };
         context.drawError=NodeVision::nodeError;
 
+        const auto trackingStarted = std::chrono::steady_clock::now();
         const auto actions = NodeGraph::service().evaluate(context);
+        g_trackingStageMs.store(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - trackingStarted).count());
         int telemetryState = 0;
         for (const auto& entry : selectionStates)
         {

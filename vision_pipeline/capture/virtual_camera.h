@@ -31,12 +31,15 @@ public:
 
 private:
     void ReadFrames();
+    bool TryFallbackToDirectShow();
 
     std::unique_ptr<cv::VideoCapture> cap_;
     int captureWidth{ 0 }, captureHeight{ 0 };
     int roiWidth_{ 0 };
     int roiHeight_{ 0 };
     std::string selectedCameraName_;
+    std::string selectedDeviceName_;
+    int selectedBackend_{ cv::CAP_ANY };
     std::string negotiatedFourcc_;
     int captureFps_{ 0 };
     bool verbose_{ false };

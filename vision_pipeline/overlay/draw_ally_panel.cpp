@@ -3,6 +3,7 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#include <commdlg.h>
 
 #include "imgui/imgui.h"
 #include "cv_vision_pipeline.h"
@@ -20,8 +21,10 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -50,16 +53,20 @@ std::vector<ModelChoice> findModels()
     return models;
 }
 
-void drawStatusCard(const char* id, const char* heading, const char* value,
-    const char* detail, bool ready, float width)
+bool selectOnnxModel(std::string& path)
 {
-    ImGui::BeginChild(id, ImVec2(width, 112.0f), ImGuiChildFlags_Borders);
-    ImGui::TextColored(ready ? ImVec4(0.35f, 0.88f, 0.68f, 1.0f) :
-        ImVec4(1.0f, 0.67f, 0.30f, 1.0f), "%s", ready ? "● READY" : "● CHECK");
-    ImGui::TextUnformatted(heading);
-    ImGui::TextWrapped("%s", value);
-    ImGui::TextDisabled("%s", detail);
-    ImGui::EndChild();
+    wchar_t fileName[32768]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFile = fileName;
+    dialog.nMaxFile = static_cast<DWORD>(sizeof(fileName) / sizeof(fileName[0]));
+    dialog.lpstrFilter = L"ONNX Models (*.onnx)\0*.onnx\0\0";
+    dialog.nFilterIndex = 1;
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog))
+        return false;
+    path = vision_pipeline::utf8String(std::filesystem::path(fileName));
+    return !path.empty();
 }
 
 void cardHeading(const char* title, const char* subtitle)
@@ -81,6 +88,21 @@ template<typename T, typename Widget>
 bool setting(T& value, Widget&& widget)
 {
     return widget(&value);
+}
+
+bool searchMatches(const std::string& query, std::initializer_list<const char*> terms)
+{
+    if (query.empty())
+        return true;
+    for (const char* term : terms)
+    {
+        std::string normalized(term);
+        std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (normalized.find(query) != std::string::npos)
+            return true;
+    }
+    return false;
 }
 
 NodeGraph::Preview currentVisionPreview(int& previewNode)
@@ -144,6 +166,11 @@ void readObjectDefaults(int& bodyClass, int& headClass, int& ObjectMode)
 
 void draw_ally_panel()
 {
+    const bool russian = config.language == "Русский";
+    const auto tr = [russian](const char* english, const char* russianText)
+    {
+        return russian ? russianText : english;
+    };
     static std::vector<ModelChoice> models = findModels();
     static std::vector<std::string> cameras;
     static int bodyClass = 0;
@@ -153,6 +180,7 @@ void draw_ally_panel()
     static bool previewEnabled = false;
     static bool ObjectDefaultsRead = false;
     static std::string editError;
+    static char settingsSearch[128]{};
 
     if (!ObjectDefaultsRead)
     {
@@ -219,104 +247,88 @@ void draw_ally_panel()
             ImGui::PopStyleColor();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Save Profile"))
+    if (ImGui::Button(tr("Save Profile", "Сохранить профиль")))
     {
         const int profile = activeConfigProfile.load();
         config.saveProfile(profile);
+        NodeEditor_Flush();
     }
-    ImGui::SameLine();
-    const char* stateText[] = {"Idle", "Target in FOV", "Locked / Deadzone"};
+    ImGui::Spacing();
+    const bool focusSearch = ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false);
+    if (focusSearch)
+        ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##settingsSearch",
+        tr("Search settings (Ctrl+K)...", "Поиск настроек (Ctrl+K)..."),
+        settingsSearch, sizeof(settingsSearch));
+    std::string searchQuery(settingsSearch);
+    std::transform(searchQuery.begin(), searchQuery.end(), searchQuery.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const char* stateText[] = {
+        tr("Idle", "Ожидание"), tr("Target in FOV", "Цель в зоне"), tr("Locked / Deadzone", "Заблокировано")
+    };
     const ImVec4 stateColor[] = {
         ImVec4(0.45f, 0.45f, 0.48f, 1.0f),
         ImVec4(0.20f, 0.72f, 0.36f, 1.0f),
         ImVec4(0.90f, 0.62f, 0.18f, 1.0f)
     };
     const int telemetryState = std::clamp(g_trackingTelemetryState.load(), 0, 2);
-    ImGui::Text("Capture %.0f FPS  |  Inference %.0f FPS  |  E2E %.1f ms  |",
-        static_cast<double>(captureFps.load()), g_inferenceFps.load(), g_endToEndLatencyMs.load());
+    const int liveCaptureFps = captureFps.load();
+    ImGui::Text("Capture %d FPS  |  Inference %.0f FPS  |  Input %s  |  E2E %.1f ms",
+        liveCaptureFps,
+        g_inferenceFps.load(), config.input_method.c_str(), g_endToEndLatencyMs.load());
+    if (liveCaptureFps <= 0)
+    {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, 1.0f), "STALLED");
+    }
     ImGui::SameLine();
-    ImGui::TextColored(stateColor[telemetryState], "%s", stateText[telemetryState]);
-    ImGui::Text("ROG Ally Control Panel");
-    ImGui::TextDisabled("Capture, model, tracking tuning and MAKCU status at a glance.");
-
-    if (ImGui::Button("Save Config", ImVec2(190.0f, 44.0f)))
+    ImGui::TextColored(stateColor[telemetryState], "%s",
+        stateText[telemetryState]);
+    if (ImGui::Button(tr("Save Config", "Сохранить конфигурацию"), ImVec2(190.0f, 44.0f)))
     {
         OverlayConfig_SaveNow();
         NodeEditor_Flush();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Refresh model list", ImVec2(220.0f, 44.0f)))
+    if (ImGui::Button(tr("Refresh model list", "Обновить список моделей"), ImVec2(220.0f, 44.0f)))
         models = findModels();
-
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
     const float totalWidth = ImGui::GetContentRegionAvail().x;
-    const float statusWidth = std::max(1.0f, (totalWidth - gap * 2.0f) / 3.0f);
 
-    char captureValue[160]{};
-    std::snprintf(captureValue, sizeof(captureValue), "%s  |  %d FPS",
-        config.virtual_camera_name.c_str(), captureFps.load());
-    char captureDetail[160]{};
-    std::snprintf(captureDetail, sizeof(captureDetail), "%s  |  %d x %d",
-        config.capture_method.c_str(), config.virtual_camera_width, config.virtual_camera_heigth);
-    drawStatusCard("##capture_status", "Capture Card", captureValue, captureDetail,
-        config.capture_method == "virtual_camera", statusWidth);
-    ImGui::SameLine();
-
-    std::string modelName = vision_pipeline::utf8String(std::filesystem::path(config.ai_model).filename());
-    bool detectorReady = false;
     double inferenceMs = 0.0;
 #ifdef USE_CUDA
-    detectorReady = trt_detector.isInitialized();
     inferenceMs = trt_detector.lastInferenceTime.count();
 #else
     if (dml_detector)
-    {
         inferenceMs = dml_detector->lastInferenceTimeDML.count();
-        detectorReady = dml_detector->isReady() || inferenceMs > 0.0;
-    }
 #endif
-    char detectorDetail[160]{};
+    double preprocessMs = 0.0;
+    double postprocessMs = 0.0;
 #ifdef USE_CUDA
-    std::snprintf(detectorDetail, sizeof(detectorDetail), "TensorRT / GPU: %.2f ms",
-        inferenceMs);
+    preprocessMs = trt_detector.lastPreprocessTime.count();
+    postprocessMs = trt_detector.lastPostprocessTime.count();
 #else
-    std::snprintf(detectorDetail, sizeof(detectorDetail), "DirectML / GPU: %.2f ms",
-        inferenceMs);
-#endif
-    drawStatusCard("##detector_status", "Detector", modelName.c_str(),
-        detectorDetail, detectorReady, statusWidth);
-    ImGui::SameLine();
-
-    bool makcuConnected = false;
-    bool makcuMoved = false;
-    bool makcuMoveOk = false;
+    if (dml_detector)
     {
-        std::lock_guard<std::mutex> lock(inputDevicesMutex);
-        if (makcuSerial)
-        {
-            makcuConnected = makcuSerial->isOpen();
-            makcuMoved = makcuSerial->hasSentMove();
-            makcuMoveOk = makcuSerial->lastMoveSucceeded();
-        }
+        preprocessMs = dml_detector->lastPreprocessTimeDML.count();
+        postprocessMs = dml_detector->lastPostprocessTimeDML.count();
     }
-    char makcuDetail[160]{};
-    std::snprintf(makcuDetail, sizeof(makcuDetail), "%s  |  Last move: %s",
-        config.makcu_port.c_str(), !makcuMoved ? "not sent" : makcuMoveOk ? "sent" : "failed");
-    drawStatusCard("##makcu_status", "MAKCU Serial", config.input_method.c_str(),
-        makcuDetail, makcuConnected, statusWidth);
+#endif
 
     ImGui::Spacing();
-    const float columnWidth = std::max(1.0f, (totalWidth - gap * 2.0f) / 3.0f);
+    const float columnWidth = std::max(1.0f, totalWidth);
+    if (searchMatches(searchQuery, {"capture", "model", "neural", "onnx", "scan", "window", "confidence", "fixed", "preview", "захват", "модель", "нейросеть", "сканирование", "окно"}))
+    {
     ImGui::BeginChild("##capture_model_card", ImVec2(columnWidth, 520.0f),
         ImGuiChildFlags_Borders);
-    cardHeading("Capture & Model", "Select the capture source and active detection model.");
+    cardHeading(tr("Capture & Model", "Захват и модель"),
+        tr("Select the capture source and active detection model.", "Выберите источник захвата и модель распознавания."));
 
     const char* captureMethods[] = {"virtual_camera", "duplication_api", "winrt", "udp_capture"};
     int captureMethod = 0;
     for (int i = 0; i < IM_ARRAYSIZE(captureMethods); ++i)
         if (config.capture_method == captureMethods[i])
             captureMethod = i;
-    if (combo("Capture method", &captureMethod, captureMethods, IM_ARRAYSIZE(captureMethods)))
+    if (combo(tr("Capture method", "Метод захвата"), &captureMethod, captureMethods, IM_ARRAYSIZE(captureMethods)))
     {
         config.capture_method = captureMethods[captureMethod];
         captureChanged = configChanged = graphChanged = true;
@@ -337,7 +349,7 @@ void draw_ally_panel()
     for (int i = 0; i < static_cast<int>(cameras.size()); ++i)
         if (cameras[i] == config.virtual_camera_name)
             cameraIndex = i;
-    if (combo("Camera", &cameraIndex, cameraItems.data(), static_cast<int>(cameraItems.size())))
+    if (combo(tr("Camera", "Камера"), &cameraIndex, cameraItems.data(), static_cast<int>(cameraItems.size())))
     {
         config.virtual_camera_name = cameras[cameraIndex];
         captureChanged = configChanged = graphChanged = true;
@@ -345,15 +357,15 @@ void draw_ally_panel()
 
     const char* fpsValues[] = {"60 FPS", "120 FPS"};
     int fpsIndex = config.capture_fps >= 100 ? 1 : 0;
-    if (combo("Capture FPS", &fpsIndex, fpsValues, IM_ARRAYSIZE(fpsValues)))
+    if (combo(tr("Capture FPS", "Частота захвата"), &fpsIndex, fpsValues, IM_ARRAYSIZE(fpsValues)))
     {
         config.capture_fps = fpsIndex == 1 ? 120 : 60;
         captureChanged = configChanged = graphChanged = true;
     }
 
-    const char* resolutionValues[] = {"1280 x 720 (120 FPS)", "1920 x 1080 (60 FPS)"};
+    const char* resolutionValues[] = {"1280 x 720", "1920 x 1080"};
     int resolutionIndex = (config.virtual_camera_width == 1280 && config.virtual_camera_heigth == 720) ? 0 : 1;
-    if (combo("Resolution", &resolutionIndex, resolutionValues, IM_ARRAYSIZE(resolutionValues)))
+    if (combo(tr("Resolution", "Разрешение"), &resolutionIndex, resolutionValues, IM_ARRAYSIZE(resolutionValues)))
     {
         if (resolutionIndex == 0)
         {
@@ -376,10 +388,10 @@ void draw_ally_panel()
     for (int i = 0; i < static_cast<int>(models.size()); ++i)
         if (models[i].label == selectedModel)
             modelIndex = i;
-    ImGui::TextUnformatted("ONNX model");
+    ImGui::TextUnformatted(tr("ONNX model", "Модель ONNX"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     const char* modelPreview = modelIndex >= 0 ? models[modelIndex].label.c_str() :
-        (selectedModel.empty() ? "Choose model..." : selectedModel.c_str());
+        (selectedModel.empty() ? tr("Choose model...", "Выберите модель...") : selectedModel.c_str());
     if (ImGui::BeginCombo("##ally_model", modelPreview))
     {
         for (int i = 0; i < static_cast<int>(models.size()); ++i)
@@ -388,6 +400,7 @@ void draw_ally_panel()
             if (ImGui::Selectable(models[i].label.c_str(), selected))
             {
                 config.ai_model = models[i].value;
+                detector_model_changed = true;
                 configChanged = graphChanged = true;
             }
             if (selected)
@@ -396,6 +409,31 @@ void draw_ally_panel()
         if (models.empty())
             ImGui::TextDisabled("No .onnx files found in models/.");
         ImGui::EndCombo();
+    }
+    if (ImGui::Button(tr("Select Model (.onnx)...", "Выбрать модель (.onnx)...")))
+    {
+        std::string selectedPath;
+        if (selectOnnxModel(selectedPath))
+        {
+            config.ai_model = std::move(selectedPath);
+            detector_model_changed = true;
+            configChanged = graphChanged = true;
+            models = findModels();
+        }
+    }
+    if (ImGui::Checkbox(tr("Fixed model input size", "Фиксированный размер входа"), &config.fixed_input_size))
+        configChanged = graphChanged = true;
+    const char* scanWindowValues[] = {"320 px", "384 px", "416 px", "512 px", "640 px"};
+    int scanWindowIndex = config.detection_resolution == 384 ? 1 :
+        config.detection_resolution == 416 ? 2 : config.detection_resolution == 512 ? 3 :
+        config.detection_resolution == 640 ? 4 : 0;
+    if (combo(tr("Scan Window", "Область сканирования"), &scanWindowIndex, scanWindowValues, IM_ARRAYSIZE(scanWindowValues)))
+    {
+        const int scanWidths[] = {320, 384, 416, 512, 640};
+        config.detection_resolution = scanWidths[scanWindowIndex];
+        config.action_zone_width = std::min(config.action_zone_width, config.detection_resolution);
+        config.action_zone_height = std::min(config.action_zone_height, config.detection_resolution);
+        configChanged = graphChanged = true;
     }
 
     bool newPreviewEnabled = previewEnabled;
@@ -417,78 +455,124 @@ void draw_ally_panel()
             const ImVec2 imagePosition = ImGui::GetCursorScreenPos();
             ImGui::Image(NodePreview::texture(previewNode, preview, g_pd3dDevice,
                 g_pd3dDeviceContext), imageSize);
-            ImGui::GetWindowDrawList()->AddCircle(
-                ImVec2(imagePosition.x + imageSize.x * 0.5f,
-                    imagePosition.y + imageSize.y * 0.5f),
-                std::min(imageSize.x, imageSize.y) * 0.22f,
-                IM_COL32(84, 210, 255, 220), 48, 2.0f);
+            const float zoneSide = std::min(imageSize.x, imageSize.y);
+            const ImVec2 zoneMin(imagePosition.x + (imageSize.x - zoneSide) * 0.5f,
+                imagePosition.y + (imageSize.y - zoneSide) * 0.5f);
+            const ImVec2 zoneMax(zoneMin.x + zoneSide, zoneMin.y + zoneSide);
+            const float scanScale = zoneSide /
+                static_cast<float>(std::max(1, config.detection_resolution));
+            const float actionWidth = std::clamp(config.action_zone_width * scanScale, 0.0f, zoneSide);
+            const float actionHeight = std::clamp(config.action_zone_height * scanScale, 0.0f, zoneSide);
+            const ImVec2 actionMin(zoneMin.x + (zoneSide - actionWidth) * 0.5f,
+                zoneMin.y + (zoneSide - actionHeight) * 0.5f);
+            const ImVec2 actionMax(actionMin.x + actionWidth, actionMin.y + actionHeight);
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->AddRect(zoneMin, zoneMax, IM_COL32(84, 210, 255, 220), 0.0f, 0, 2.0f);
+            draw->AddRect(actionMin, actionMax, IM_COL32(255, 194, 84, 235), 0.0f, 0, 2.0f);
         }
         else
             ImGui::TextWrapped("Add an Image Preview node to the Vision graph and connect the desired frame output.");
     }
+    ImGui::Separator();
+    ImGui::TextUnformatted(tr("Latency Breakdown", "Задержка по этапам"));
+    ImGui::Text(tr("Capture: %.2f ms", "Захват: %.2f мс"), g_captureStageMs.load());
+    ImGui::Text(tr("Preprocess: %.2f ms", "Предобработка: %.2f мс"), preprocessMs);
+    ImGui::Text(tr("Inference: %.2f ms", "Инференс: %.2f мс"), inferenceMs);
+    ImGui::Text(tr("Postprocess: %.2f ms", "Постобработка: %.2f мс"), postprocessMs);
+    ImGui::Text(tr("Tracking graph: %.2f ms", "Граф наведения: %.2f мс"), g_trackingStageMs.load());
+    ImGui::Text(tr("Total E2E: %.2f ms", "Полная задержка: %.2f мс"), g_endToEndLatencyMs.load());
     ImGui::EndChild();
-    ImGui::SameLine();
+    }
 
+    if (searchMatches(searchQuery, {"tracking", "speed", "action", "deceleration", "lock", "deadzone", "prediction", "smoothing", "fov", "sensitivity", "target", "наведение", "скорость", "зона", "прогноз", "сглаживание", "чувствительность"}))
+    {
     ImGui::BeginChild("##tracking_speed_card", ImVec2(columnWidth, 520.0f),
         ImGuiChildFlags_Borders);
-    cardHeading("tracking & Speed", "Large controls apply directly to active graph workflows.");
+    cardHeading(tr("Tracking & Speed", "Наведение и скорость"),
+        tr("Large controls apply directly to active graph workflows.", "Параметры применяются к активному графу."));
 
-    if (ImGui::Checkbox("Automatic tracking", &config.auto_tracking))
+    if (ImGui::Checkbox(tr("Automatic tracking", "Автоматическое наведение"), &config.auto_tracking))
         configChanged = graphChanged = true;
     ImGui::Separator();
-    ImGui::TextUnformatted("Sensitivity");
-    ImGui::TextUnformatted("Horizontal FOV");
+    ImGui::TextUnformatted(tr("Sensitivity", "Чувствительность"));
+    ImGui::TextUnformatted(tr("Horizontal FOV", "Горизонтальный FOV"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderInt("##fovX", &config.fovX, 1, 179))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Vertical FOV");
+    ImGui::TextUnformatted(tr("Vertical FOV", "Вертикальный FOV"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderInt("##fovY", &config.fovY, 1, 179))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Minimum speed");
+    ImGui::TextUnformatted(tr("Minimum speed", "Минимальная скорость"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##minSpeed", &config.minSpeedMultiplier, 0.01f, 20.0f, "%.2f"))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Maximum speed");
+    ImGui::TextUnformatted(tr("Maximum speed", "Максимальная скорость"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##maxSpeed", &config.maxSpeedMultiplier, 0.01f, 20.0f, "%.2f"))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Prediction (seconds)");
+    ImGui::TextUnformatted(tr("Prediction (seconds)", "Прогнозирование (сек.)"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##prediction", &config.predictionInterval, 0.0f, 1.5f, "%.3f"))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Tracking Smoothing");
+    ImGui::TextUnformatted(tr("Tracking Smoothing", "Сглаживание наведения"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##trackingSmoothing", &config.tracking_smoothing, 0.0f, 20.0f, "%.2f"))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Target Center Deadzone (px)");
+    ImGui::TextUnformatted(tr("Action Zone Width (px)", "Ширина зоны действия (пкс)"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderInt("##actionZoneWidth", &config.action_zone_width, 1, config.detection_resolution))
+        configChanged = graphChanged = true;
+    ImGui::TextUnformatted(tr("Action Zone Height (px)", "Высота зоны действия (пкс)"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderInt("##actionZoneHeight", &config.action_zone_height, 1, config.detection_resolution))
+        configChanged = graphChanged = true;
+    ImGui::TextUnformatted(tr("Deceleration Radius (px)", "Радиус замедления (пкс)"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##decelerationRadius", &config.deceleration_radius_px, 40.0f, 150.0f, "%.0f"))
+        configChanged = graphChanged = true;
+    ImGui::TextUnformatted(tr("Deceleration Curve", "Кривая замедления"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##decelerationCurve", &config.deceleration_curve, 1.2f, 2.5f, "%.2f"))
+        configChanged = graphChanged = true;
+    ImGui::TextUnformatted(tr("Lock Deadzone Inner / Outer (px)", "Внутренняя / внешняя мёртвая зона (пкс)"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##innerDeadzone", &config.inner_deadzone_px, 0.0f, 20.0f, "%.1f"))
+    {
+        config.outer_deadzone_px = std::max(config.outer_deadzone_px, config.inner_deadzone_px);
+        configChanged = graphChanged = true;
+    }
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::SliderFloat("##outerDeadzone", &config.outer_deadzone_px, config.inner_deadzone_px, 40.0f, "%.1f"))
+        configChanged = graphChanged = true;
+    ImGui::TextUnformatted(tr("Target Center Deadzone (px)", "Мёртвая зона центра цели (пкс)"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##targetDeadzone", &config.target_deadzone, 0.0f, 20.0f, "%.1f"))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("X/Y Axis Sensitivity Ratio");
+    ImGui::TextUnformatted(tr("X/Y Axis Sensitivity Ratio", "Соотношение чувствительности X/Y"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderInt("##xyRatio", &config.xy_ratio, 0, 100))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Velocity Prediction Lead");
+    ImGui::TextUnformatted(tr("Velocity Prediction Lead", "Опережение по скорости"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderInt("##predictionLead", &config.prediction_lead, 0, 100))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Sticky Lock (Confidence Hysteresis)");
+    ImGui::TextUnformatted(tr("Sticky Lock (Confidence Hysteresis)", "Фиксация цели (гистерезис уверенности)"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderInt("##stickyLock", &config.sticky_lock, 0, 100))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Target Switch Delay (ms)");
+    ImGui::TextUnformatted(tr("Target Switch Delay (ms)", "Задержка смены цели (мс)"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::InputInt("##targetSwitchDelay", &config.target_switch_delay_ms, 1, 10))
     {
         config.target_switch_delay_ms = std::clamp(config.target_switch_delay_ms, 0, 5000);
         configChanged = graphChanged = true;
     }
-    ImGui::TextUnformatted("Body offset");
+    ImGui::TextUnformatted(tr("Body offset", "Смещение тела"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##bodyOffset", &config.body_y_offset, 0.0f, 1.0f, "%.2f"))
         configChanged = graphChanged = true;
-    ImGui::TextUnformatted("Head offset");
+    ImGui::TextUnformatted(tr("Head offset", "Смещение головы"));
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::SliderFloat("##headOffset", &config.head_y_offset, 0.0f, 1.0f, "%.2f"))
         configChanged = graphChanged = true;
@@ -505,11 +589,14 @@ void draw_ally_panel()
     if (ImGui::SliderInt("Head class ID", &headClass, 0, 1000))
         configChanged = graphChanged = true;
     ImGui::EndChild();
-    ImGui::SameLine();
+    }
 
+    if (searchMatches(searchQuery, {"input", "device", "makcu", "com", "port", "reconnect", "ввод", "устройство", "порт"}))
+    {
     ImGui::BeginChild("##makcu_input_card", ImVec2(columnWidth, 520.0f),
         ImGuiChildFlags_Borders);
-    cardHeading("MAKCU Input", "Medius/KMBox serial commands and connection controls.");
+    cardHeading(tr("MAKCU Input", "Ввод MAKCU"),
+        tr("Medius/KMBox serial commands and connection controls.", "Управление подключением Medius/KMBox."));
     const char* inputMethods[] = {
         "WIN32", "GHUB", "RAZER", "ARDUINO", "RP2350",
         "TEENSY41", "TEENSY41_HID", "KMBOX_NET", "KMBOX_A", "MAKCU"
@@ -551,6 +638,7 @@ void draw_ally_panel()
 
     ImGui::TextWrapped("The test sends a horizontal movement of 150 counts.");
     ImGui::EndChild();
+    }
 
     if (configChanged)
         OverlayConfig_MarkDirty();

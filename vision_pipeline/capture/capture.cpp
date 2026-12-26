@@ -33,6 +33,7 @@
 #include "winrt_capture.h"
 #include "virtual_camera.h"
 #include "udp_capture.h"
+#include "runtime/thread_loops.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -521,12 +522,14 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
         {
             clearCaptureFrames();
             clearDetections();
+            captureFps.store(0);
             frameCV.notify_one();
         };
 
         bool captureUnavailable = false;
         auto setCaptureUnavailable = [&]()
         {
+            g_captureStageMs.store(0.0);
             if (captureUnavailable)
                 return;
             captureUnavailable = true;
@@ -757,7 +760,12 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
 
                     cudaDiag.gpuAttempts++;
                     captureGpuAttemptsTotal.fetch_add(1, std::memory_order_relaxed);
-                    if (duplicationCapture->GetNextFrameGpu(capturedGpu, &gpuStatus, &accumulatedFrames, &ddaFrameInfo))
+                    const auto captureStarted = std::chrono::steady_clock::now();
+                    const bool captured = duplicationCapture->GetNextFrameGpu(
+                        capturedGpu, &gpuStatus, &accumulatedFrames, &ddaFrameInfo);
+                    g_captureStageMs.store(std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - captureStarted).count());
+                    if (captured)
                     {
                         CountGpuCaptureStatus(cudaDiag, gpuStatus);
                         const uint64_t accumulated = accumulatedFrames;
@@ -830,7 +838,10 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
                     captureCpuFallbackAttemptsTotal.fetch_add(1, std::memory_order_relaxed);
                 }
 #endif
+                const auto captureStarted = std::chrono::steady_clock::now();
                 sourceCpu = capturer->GetNextFrameCpu();
+                g_captureStageMs.store(std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - captureStarted).count());
                 frameTimestamp = std::chrono::steady_clock::now();
 
                 if (sourceCpu.empty())

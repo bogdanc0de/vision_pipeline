@@ -154,7 +154,7 @@ static OverlayThreadConfigSnapshot SnapshotOverlayThreadConfig()
 
 static float ComputeRuntimeUiScale()
 {
-    return std::clamp(config.overlay_ui_scale, 0.85f, 1.35f);
+    return std::clamp(config.overlay_ui_scale, 0.80f, 1.50f);
 }
 
 static void ApplyRuntimeUiScale()
@@ -407,6 +407,37 @@ static const OverlayTabItem kOverlayTabs[] = {
     { "Stats",         "Monitor", "Performance, capture source and timing graphs.",      draw_stats,                   SidebarIconKind::Bars },
     { "Debug",         "Monitor", "Graph status and tracker diagnostics.",        draw_debug,                   SidebarIconKind::Debug },
 };
+
+static const char* SidebarGroupLabel(const char* label)
+{
+    if (config.language != "Русский")
+        return label;
+    if (std::strcmp(label, "Dashboard") == 0) return "Панель";
+    if (std::strcmp(label, "Nodes") == 0) return "Графы";
+    if (std::strcmp(label, "Control") == 0) return "Управление";
+    if (std::strcmp(label, "Tools") == 0) return "Инструменты";
+    if (std::strcmp(label, "Monitor") == 0) return "Мониторинг";
+    return label;
+}
+
+static const char* SidebarTabLabel(const char* label)
+{
+    if (config.language != "Русский")
+        return label;
+    if (std::strcmp(label, "tracking Graph") == 0) return "Граф наведения";
+    if (std::strcmp(label, "Auto Trigger") == 0) return "Автотриггер";
+    if (std::strcmp(label, "Stabilization") == 0) return "Стабилизация";
+    if (std::strcmp(label, "Vision") == 0) return "Визуальный граф";
+    if (std::strcmp(label, "ROG Ally Panel") == 0) return "Панель управления";
+    if (std::strcmp(label, "Input Device") == 0) return "Устройство ввода";
+    if (std::strcmp(label, "Hotkeys") == 0) return "Горячие клавиши";
+    if (std::strcmp(label, "Overlay") == 0) return "Оверлей";
+    if (std::strcmp(label, "System") == 0) return "Система";
+    if (std::strcmp(label, "Export") == 0) return "Экспорт";
+    if (std::strcmp(label, "Stats") == 0) return "Статистика";
+    if (std::strcmp(label, "Debug") == 0) return "Диагностика";
+    return label;
+}
 
 static void DrawMainPanelBackground(const ImVec2& pos, const ImVec2& size)
 {
@@ -662,7 +693,7 @@ static void DrawSidebarGroup(const char* group, float expansion)
     if (opacity > 0.001f)
     {
         draw->PushClipRect(pos, ImVec2(pos.x + width, pos.y + height), true);
-        draw->AddText(pos, SidebarFade(IM_COL32(177, 177, 177, 230), opacity), group);
+        draw->AddText(pos, SidebarFade(IM_COL32(177, 177, 177, 230), opacity), SidebarGroupLabel(group));
         draw->PopClipRect();
     }
 }
@@ -681,6 +712,7 @@ static bool DrawSidebarTabButton(const OverlayTabItem& tab, bool selected, float
 
     ImDrawList* draw = ImGui::GetWindowDrawList();
     const ImVec2 max(pos.x + size.x, pos.y + size.y);
+    const char* label = SidebarTabLabel(tab.label);
 
     ImU32 rowBg = IM_COL32(0, 0, 0, 0);
     if (selected)
@@ -708,13 +740,13 @@ static bool DrawSidebarTabButton(const OverlayTabItem& tab, bool selected, float
     if (expansion > 0.001f && textRight > textX)
     {
         draw->PushClipRect(ImVec2(textX, pos.y), ImVec2(textRight, max.y), true);
-        draw->AddText(ImVec2(textX, textY), SidebarFade(textCol, expansion * expansion), tab.label);
+        draw->AddText(ImVec2(textX, textY), SidebarFade(textCol, expansion * expansion), label);
         draw->PopClipRect();
     }
     if (hovered && expansion < 0.95f)
     {
         ImGui::BeginTooltip();
-        ImGui::TextUnformatted(tab.label);
+        ImGui::TextUnformatted(label);
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 22.0f);
         ImGui::TextDisabled("%s", tab.description);
         ImGui::PopTextWrapPos();
@@ -1706,8 +1738,16 @@ static HRESULT RenderOverlayFrame(bool allowAutoResize, bool allowConfigSave)
                 const double amount=std::clamp(distance/nearRadius,0.0,1.0);
                 return NodeGraph::parameter(node,"min_speed")+(NodeGraph::parameter(node,"max_speed")-NodeGraph::parameter(node,"min_speed"))*amount;
             };
-            preview.mouseDelta=[](NodeGraph::Point point,double speed,NodeGraph::Point center,const NodeGraph::Node& node) {
+            preview.mouseDelta=[](int,NodeGraph::Point point,double speed,NodeGraph::Point center,const NodeGraph::Node& node,NodeGraph::Point calibration) {
                 NodeGraph::Movement movement;
+                if(calibration.x>0&&calibration.y>0)
+                {
+                    movement.preciseCounts={(point.x-center.x)/calibration.x*speed,
+                        (point.y-center.y)/calibration.y*speed};
+                    movement.pixelScaleX=calibration.x;movement.pixelScaleY=calibration.y;
+                    movement.hasPreciseCounts=true;
+                    return movement;
+                }
                 const double sensitivity=NodeGraph::parameter(node,"sens");
                 const double yaw=NodeGraph::parameter(node,"yaw"),pitch=NodeGraph::parameter(node,"pitch");
                 if(sensitivity<=0||yaw<=0||pitch<=0)return movement;
