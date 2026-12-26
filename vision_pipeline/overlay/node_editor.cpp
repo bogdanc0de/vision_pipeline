@@ -5294,14 +5294,29 @@ bool NodeEditor_ApplyAllyPanelSettings(const Config& settings,int bodyClass,
             {
                 changed|=setQuickText(node,"capture_method",settings.capture_method);
                 changed|=setQuickText(node,"virtual_camera_name",settings.virtual_camera_name);
+                changed|=setQuickParameter(node,"detection_resolution",settings.detection_resolution);
                 changed|=setQuickParameter(node,"capture_fps",settings.capture_fps);
+                changed|=setQuickParameter(node,"virtual_camera_width",settings.virtual_camera_width);
+                changed|=setQuickParameter(node,"virtual_camera_heigth",settings.virtual_camera_heigth);
+                changed|=setQuickParameter(node,"capture_borders",settings.capture_borders?1.0:0.0);
+                changed|=setQuickParameter(node,"capture_cursor",settings.capture_cursor?1.0:0.0);
             }
             if(node.kind==NodeGraph::NodeKind::Inference)
             {
                 changed|=setQuickText(node,"model_path",settings.ai_model);
+                changed|=setQuickParameter(node,"fixed_input_size",settings.fixed_input_size?1.0:0.0);
                 changed|=setQuickParameter(node,"confidence_threshold",
                     settings.confidence_threshold*(hasTracker?
                         1.0-0.5*settings.sticky_lock/100.0:1.0));
+            }
+            if(node.kind==NodeGraph::NodeKind::MouseDelta)
+            {
+                changed|=setQuickParameter(node,"action_zone_width",settings.action_zone_width);
+                changed|=setQuickParameter(node,"action_zone_height",settings.action_zone_height);
+                changed|=setQuickParameter(node,"deceleration_radius_px",settings.deceleration_radius_px);
+                changed|=setQuickParameter(node,"deceleration_curve",settings.deceleration_curve);
+                changed|=setQuickParameter(node,"inner_deadzone_px",settings.inner_deadzone_px);
+                changed|=setQuickParameter(node,"outer_deadzone_px",settings.outer_deadzone_px);
             }
             if(node.kind==NodeGraph::NodeKind::Prediction||
                 node.kind==NodeGraph::NodeKind::MotionEstimate||

@@ -21,6 +21,8 @@
 
 void draw_debug()
 {
+    const bool russian=config.language=="Русский";
+    const auto tr=[russian](const char* english,const char* russianText){return russian?russianText:english;};
     static NodeGraph::Workspace workspace;static NodeGraph::Telemetry telemetry;
     static std::vector<TrackDebugInfo> tracks;static int locked=-1;static double sampled=-1;
     if(ImGui::GetTime()-sampled>=0.15||sampled<0)
@@ -29,9 +31,22 @@ void draw_debug()
         {std::lock_guard<std::mutex> lock(g_trackerDebugMutex);tracks=g_trackerDebugTracks;locked=g_trackerLockedId;}
         sampled=ImGui::GetTime();
     }
-    if(OverlayUI::BeginSection("Diagnostics","diagnostic_options"))
+    if(OverlayUI::BeginSection(tr("Diagnostics","Диагностика"),"diagnostic_options"))
     {
-        if(OverlayUI::CheckboxRow("Verbose console output",&config.verbose))OverlayConfig_MarkDirty();
+        const char* languages[]={"English","Русский"};
+        int language=config.language=="Русский"?1:0;
+        if(ImGui::Combo("Language",&language,languages,IM_ARRAYSIZE(languages)))
+        {
+            config.language=languages[language];
+            OverlayConfig_MarkDirty();
+        }
+        float uiScalePercent = config.overlay_ui_scale * 100.0f;
+        if(ImGui::SliderFloat(tr("UI scale","Масштаб интерфейса"),&uiScalePercent,80.0f,150.0f,"%.0f%%"))
+        {
+            config.overlay_ui_scale=uiScalePercent/100.0f;
+            OverlayConfig_MarkDirty();
+        }
+        if(OverlayUI::CheckboxRow(tr("Verbose console output","Подробный вывод в консоль"),&config.verbose))OverlayConfig_MarkDirty();
         if(ImGui::Button("OpenCV build information"))std::cout<<cv::getBuildInformation()<<std::endl;
         ImGui::PushTextWrapPos(0);ImGui::TextDisabled("Capture, recording and screenshot settings are edited in their workflow nodes.");ImGui::PopTextWrapPos();
         OverlayUI::EndSection();

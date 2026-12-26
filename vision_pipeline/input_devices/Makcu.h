@@ -28,9 +28,11 @@ public:
         Medius
     };
 
-    MakcuConnection(const std::string& port, unsigned int baud_rate, FirmwareMode mode = FirmwareMode::Standard);
+    MakcuConnection(const std::string& port, unsigned int baud_rate,
+        FirmwareMode mode = FirmwareMode::Standard, bool verboseLogging = false);
     MakcuConnection(const std::string& port, unsigned int baud_rate, bool isMedius);
-    MakcuConnection(const std::string& port, unsigned int baud_rate, const std::string& firmwareStr);
+    MakcuConnection(const std::string& port, unsigned int baud_rate,
+        const std::string& firmwareStr, bool verboseLogging = false);
     ~MakcuConnection();
 
     bool isOpen() const;
@@ -68,6 +70,7 @@ private:
     std::string serial_port_;
     unsigned int baud_rate_;
     FirmwareMode firmware_mode_;
+    bool verbose_logging_{ false };
     std::atomic<bool> is_open_;
     std::atomic<bool> has_sent_move_{false};
     std::atomic<bool> last_move_succeeded_{false};

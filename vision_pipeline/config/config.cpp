@@ -1,5 +1,4 @@
-﻿#define WIN32_LEAN_AND_MEAN
-#define _WINSOCKAPI_
+﻿#define _WINSOCKAPI_
 #include <windows.h>
 #include <iostream>
 #include <fstream>
@@ -10,6 +9,7 @@
 #include <filesystem>
 #include <unordered_map>
 #include <algorithm>
+#include <atomic>
 
 #include "config.h"
 #include "modules/SimpleIni.h"
@@ -60,13 +60,13 @@ bool Config::loadConfig(const std::string& filename)
         udp_ip = "0.0.0.0";
         udp_port = 1234;
         detection_resolution = 320;
-        capture_fps = 120;
+        capture_fps = 60;
         monitor_idx = 0;
         circle_fov_enabled = true;
         circle_fov_radius_percent = 100;
         capture_borders = true;
         capture_cursor = true;
-        virtual_camera_name = "NVision 2.0";
+        virtual_camera_name = "NVision 2.0 [DSHOW #0]";
         virtual_camera_width = 1280;
         virtual_camera_heigth = 720;
 
@@ -76,8 +76,14 @@ bool Config::loadConfig(const std::string& filename)
         head_y_offset = 0.05f;
         auto_tracking = false;
         tracker_enabled = true;
-        tracking_smoothing = 0.0f;
+        tracking_smoothing = 2.0f;
         target_deadzone = 0.0f;
+        action_zone_width = 300;
+        action_zone_height = 300;
+        deceleration_radius_px = 80.0f;
+        deceleration_curve = 1.8f;
+        inner_deadzone_px = 5.0f;
+        outer_deadzone_px = 10.0f;
         target_switch_delay_ms = 150;
         xy_ratio = 50;
         prediction_lead = 0;
@@ -180,7 +186,7 @@ bool Config::loadConfig(const std::string& filename)
         export_enable_fp8 = false;
         export_enable_fp16 = true;
 #endif
-        fixed_input_size = false;
+        fixed_input_size = true;
 
         // CUDA
 #ifdef USE_CUDA
@@ -207,7 +213,8 @@ bool Config::loadConfig(const std::string& filename)
 
         // Overlay
         overlay_opacity = 225;
-        overlay_ui_scale = 1.0f;
+        overlay_ui_scale = 1.15f;
+        language = "English";
         overlay_sidebar_collapsed = false;
         local_mcp_enabled = true;
         overlay_exclude_from_capture = true;
@@ -387,10 +394,12 @@ bool Config::loadConfig(const std::string& filename)
     if (udp_port < 1 || udp_port > 65535)
         udp_port = 1234;
     detection_resolution = get_long("detection_resolution", 320);
-    if (detection_resolution != 160 && detection_resolution != 320 && detection_resolution != 640)
+    if (detection_resolution != 160 && detection_resolution != 320 &&
+        detection_resolution != 384 && detection_resolution != 416 &&
+        detection_resolution != 512 && detection_resolution != 640)
         detection_resolution = 320;
 
-    capture_fps = get_long("capture_fps", 120);
+    capture_fps = get_long("capture_fps", 60);
     monitor_idx = get_long("monitor_idx", 0);
     circle_fov_enabled = get_bool("circle_fov_enabled", true);
     circle_fov_radius_percent = get_long("circle_fov_radius_percent", 100);
@@ -398,7 +407,7 @@ bool Config::loadConfig(const std::string& filename)
     if (circle_fov_radius_percent > 100) circle_fov_radius_percent = 100;
     capture_borders = get_bool("capture_borders", true);
     capture_cursor = get_bool("capture_cursor", true);
-    virtual_camera_name = get_string("virtual_camera_name", "NVision 2.0");
+    virtual_camera_name = get_string("virtual_camera_name", "NVision 2.0 [DSHOW #0]");
     virtual_camera_width = get_long("virtual_camera_width", 1280);
     virtual_camera_heigth = get_long("virtual_camera_heigth", 720);
 
@@ -408,12 +417,27 @@ bool Config::loadConfig(const std::string& filename)
     head_y_offset = (float)get_double("head_y_offset", 0.05);
     auto_tracking = get_bool("auto_tracking", false);
     tracker_enabled = get_bool("tracker_enabled", true);
-    tracking_smoothing = static_cast<float>(get_double("tracking_smoothing", 0.0));
+    tracking_smoothing = static_cast<float>(get_double("tracking_smoothing", 2.0));
     target_deadzone = static_cast<float>(get_double("target_deadzone", 0.0));
     if (!std::isfinite(tracking_smoothing)) tracking_smoothing = 0.0f;
     if (!std::isfinite(target_deadzone)) target_deadzone = 0.0f;
     tracking_smoothing = std::clamp(tracking_smoothing, 0.0f, 20.0f);
     target_deadzone = std::clamp(target_deadzone, 0.0f, 20.0f);
+    action_zone_width = std::clamp(get_long("action_zone_width", 300), 1, detection_resolution);
+    action_zone_height = std::clamp(get_long("action_zone_height", 300), 1, detection_resolution);
+    deceleration_radius_px = static_cast<float>(std::clamp(
+        std::isfinite(get_double("deceleration_radius_px", 80.0)) ?
+            get_double("deceleration_radius_px", 80.0) : 80.0, 0.0, 2048.0));
+    deceleration_curve = static_cast<float>(std::clamp(
+        std::isfinite(get_double("deceleration_curve", 1.8)) ?
+            get_double("deceleration_curve", 1.8) : 1.8, 1.0, 3.0));
+    inner_deadzone_px = static_cast<float>(std::clamp(
+        std::isfinite(get_double("inner_deadzone_px", 5.0)) ?
+            get_double("inner_deadzone_px", 5.0) : 5.0, 0.0, 128.0));
+    outer_deadzone_px = static_cast<float>(std::clamp(
+        std::isfinite(get_double("outer_deadzone_px", 10.0)) ?
+            get_double("outer_deadzone_px", 10.0) : 10.0,
+        static_cast<double>(inner_deadzone_px), 256.0));
     target_switch_delay_ms = std::clamp(get_long("target_switch_delay_ms", 150), 0, 5000);
     xy_ratio = std::clamp(get_long("xy_ratio", 50), 0, 100);
     prediction_lead = std::clamp(get_long("prediction_lead", 0), 0, 100);
@@ -511,6 +535,7 @@ bool Config::loadConfig(const std::string& filename)
     confidence_threshold = (float)get_double("confidence_threshold", 0.15);
     nms_threshold = (float)get_double("nms_threshold", 0.50);
     max_detections = get_long("max_detections", 20);
+    fixed_input_size = get_bool("fixed_input_size", true);
 #ifdef USE_CUDA
     export_enable_fp8 = get_bool("export_enable_fp8", true);
     export_enable_fp16 = get_bool("export_enable_fp16", true);
@@ -541,7 +566,10 @@ bool Config::loadConfig(const std::string& filename)
 
     // Overlay
     overlay_opacity = get_long("overlay_opacity", 225);
-    overlay_ui_scale = (float)get_double("overlay_ui_scale", 1.0);
+    overlay_ui_scale = static_cast<float>(std::clamp(get_double("overlay_ui_scale", 1.15), 0.8, 1.5));
+    language = get_string("language", "English");
+    if (language != "Русский")
+        language = "English";
     overlay_sidebar_collapsed = get_bool("overlay_sidebar_collapsed", false);
     local_mcp_enabled = get_bool("local_mcp_enabled", true);
     overlay_exclude_from_capture = get_bool("overlay_exclude_from_capture", true);
@@ -663,13 +691,18 @@ bool Config::loadConfig(const std::string& filename)
 
 bool Config::saveConfig(const std::string& filename)
 {
+    static std::atomic_uint64_t saveSequence{ 0 };
     std::string Object = filename.empty() ? "config.ini" : filename;
     if (Object == "config.ini" && !config_path.empty())
     {
         Object = config_path;
     }
 
-    std::ofstream file(Object);
+    const std::filesystem::path targetPath(Object);
+    std::filesystem::path temporaryPath = targetPath;
+    temporaryPath += L".tmp." + std::to_wstring(GetCurrentProcessId()) +
+        L"." + std::to_wstring(saveSequence.fetch_add(1, std::memory_order_relaxed));
+    std::ofstream file(temporaryPath, std::ios::out | std::ios::trunc);
     if (!file.is_open())
     {
         std::cerr << "Error opening config for writing: " << Object << std::endl;
@@ -707,6 +740,12 @@ bool Config::saveConfig(const std::string& filename)
         << "tracker_enabled = " << (tracker_enabled ? "true" : "false") << "\n"
         << "tracking_smoothing = " << std::clamp(std::isfinite(tracking_smoothing) ? tracking_smoothing : 0.0f, 0.0f, 20.0f) << "\n"
         << "target_deadzone = " << std::clamp(std::isfinite(target_deadzone) ? target_deadzone : 0.0f, 0.0f, 20.0f) << "\n"
+        << "action_zone_width = " << std::clamp(action_zone_width, 1, detection_resolution) << "\n"
+        << "action_zone_height = " << std::clamp(action_zone_height, 1, detection_resolution) << "\n"
+        << "deceleration_radius_px = " << std::clamp(std::isfinite(deceleration_radius_px) ? deceleration_radius_px : 80.0f, 0.0f, 2048.0f) << "\n"
+        << "deceleration_curve = " << std::clamp(std::isfinite(deceleration_curve) ? deceleration_curve : 1.8f, 1.0f, 3.0f) << "\n"
+        << "inner_deadzone_px = " << std::clamp(std::isfinite(inner_deadzone_px) ? inner_deadzone_px : 5.0f, 0.0f, 128.0f) << "\n"
+        << "outer_deadzone_px = " << std::clamp(std::isfinite(outer_deadzone_px) ? outer_deadzone_px : 10.0f, inner_deadzone_px, 256.0f) << "\n"
         << "target_switch_delay_ms = " << std::clamp(target_switch_delay_ms, 0, 5000) << "\n"
         << "xy_ratio = " << std::clamp(xy_ratio, 0, 100) << "\n"
         << "prediction_lead = " << std::clamp(prediction_lead, 0, 100) << "\n"
@@ -815,6 +854,7 @@ bool Config::saveConfig(const std::string& filename)
         << "nms_threshold = " << nms_threshold << "\n"
         << std::setprecision(0)
         << "max_detections = " << max_detections << "\n"
+        << "fixed_input_size = " << (fixed_input_size ? "true" : "false") << "\n"
 #ifdef USE_CUDA
         << "export_enable_fp8 = " << (export_enable_fp8 ? "true" : "false") << "\n"
         << "export_enable_fp16 = " << (export_enable_fp16 ? "true" : "false") << "\n"
@@ -852,6 +892,7 @@ bool Config::saveConfig(const std::string& filename)
         << "overlay_opacity = " << overlay_opacity << "\n"
         << std::fixed << std::setprecision(2)
         << "overlay_ui_scale = " << overlay_ui_scale << "\n"
+        << "language = " << language << "\n"
         << "overlay_sidebar_collapsed = " << (overlay_sidebar_collapsed ? "true" : "false") << "\n"
         << "local_mcp_enabled = " << (local_mcp_enabled ? "true" : "false") << "\n"
         << "overlay_exclude_from_capture = " << (overlay_exclude_from_capture ? "true" : "false") << "\n"
@@ -952,6 +993,14 @@ bool Config::saveConfig(const std::string& filename)
     }
 
     file.close();
+    if (!file || !MoveFileExW(temporaryPath.c_str(), targetPath.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        std::error_code cleanupError;
+        std::filesystem::remove(temporaryPath, cleanupError);
+        std::cerr << "Error atomically replacing config: " << Object << std::endl;
+        return false;
+    }
     return true;
 }
 
@@ -981,8 +1030,10 @@ bool Config::reloadApplicationSettings(const std::string& filename)
     COPY(makcu_baudrate);COPY(makcu_port);COPY(makcu_enable_keys);COPY(makcu_firmware);
     COPY(button_Objecting);COPY(button_Trigger);COPY(button_zoom);COPY(button_exit);COPY(button_pause);COPY(button_reload_config);COPY(button_open_overlay);COPY(enable_arrows_settings);
     COPY(tracking_smoothing);COPY(target_deadzone);COPY(target_switch_delay_ms);
+    COPY(action_zone_width);COPY(action_zone_height);COPY(deceleration_radius_px);COPY(deceleration_curve);COPY(inner_deadzone_px);COPY(outer_deadzone_px);
+    COPY(fixed_input_size);
     COPY(xy_ratio);COPY(prediction_lead);COPY(sticky_lock);
-    COPY(overlay_opacity);COPY(overlay_ui_scale);COPY(overlay_sidebar_collapsed);COPY(overlay_exclude_from_capture);COPY(local_mcp_enabled);
+    COPY(overlay_opacity);COPY(overlay_ui_scale);COPY(language);COPY(overlay_sidebar_collapsed);COPY(overlay_exclude_from_capture);COPY(local_mcp_enabled);
     COPY(overlay_x);COPY(overlay_y);COPY(overlay_width);COPY(overlay_height);
     COPY(cpuCoreReserveCount);COPY(systemMemoryReserveMB);COPY(verbose);
 #ifdef USE_CUDA

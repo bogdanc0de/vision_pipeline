@@ -733,7 +733,7 @@ const std::vector<Definition>& definitions()
     defs.push_back({K::MouseCalibration,"Mouse calibration","Mouse","Convert one device count to screen pixels using this node's mouse profile and the current capture dimensions. Connect to Stabilization movement.",{},{{"Pixels per count",T::Point}}});
     defs.push_back({K::StabilizationProfileOutput,"Stabilization movement (local profile)","Outputs","Stabilization output with its own calibration. Preserves old graphs at the node limit; use Mouse calibration and Stabilization movement for separate cards.",{{"Enable",T::Boolean},{"Strength",T::Number}}, {}});
     defs.push_back({K::ChooseObject,"Nearest Object","Objects","Select the nearest candidate. Filter classes and choose the tracking point in separate nodes.",{{"Detections",T::Detections}},{{"Object",T::Object}},
-        {{"tracking_smoothing","Tracking smoothing",0,0,20},{"target_deadzone","Target center deadzone",0,0,20},
+        {{"tracking_smoothing","Tracking smoothing",2,0,20},{"target_deadzone","Target center deadzone",0,0,20},
          {"target_switch_delay_ms","Target switch delay (ms)",150,0,5000,P::Integer},
          {"confidence_threshold","Acquisition confidence",0.15,0,1}}});
     defs.push_back({K::TrackDetections,"Track Object","Objects","Associate detections and keep the selected track. Geometry, velocity, offsets and prediction are separate graph stages.",{{"Detections",T::Detections},{"Lock",T::Boolean}},{{"Object",T::Object}}});
@@ -803,7 +803,7 @@ const std::vector<Definition>& definitions()
         {"prefer_head","Prefer head class",legacy?1.0:0.0,0,1,P::Boolean},
         {"merge_head_body","Merge head/body tracks",legacy?1.0:0.0,0,1,P::Boolean},
         {"max_missed_frames","Maximum missed frames",6,0,120,P::Integer},
-        {"tracking_smoothing","Tracking smoothing",0,0,20},
+        {"tracking_smoothing","Tracking smoothing",2,0,20},
         {"target_deadzone","Target center deadzone",0,0,20},
         {"target_switch_delay_ms","Target switch delay (ms)",150,0,5000,P::Integer}}; };
     defs[static_cast<size_t>(K::Object)].parameters=selection(true,2);
@@ -811,7 +811,7 @@ const std::vector<Definition>& definitions()
     defs[static_cast<size_t>(K::ObjectNearest)].parameters=selection(false,1);
     defs[static_cast<size_t>(K::ObjectTracker)].parameters=selection(false,2);
     defs[static_cast<size_t>(K::TrackDetections)].parameters={{"class_player","Body class",0,0,100000,P::Integer},{"class_head","Head class",1,0,100000,P::Integer},{"max_missed_frames","Missed frame limit",6,0,120,P::Integer},
-        {"tracking_smoothing","Tracking smoothing",0,0,20},{"target_deadzone","Target center deadzone",0,0,20},
+        {"tracking_smoothing","Tracking smoothing",2,0,20},{"target_deadzone","Target center deadzone",0,0,20},
         {"target_switch_delay_ms","Target switch delay (ms)",150,0,5000,P::Integer},
         {"confidence_threshold","Acquisition confidence",0.15,0,1},{"sticky_lock","Sticky lock",30,0,100,P::Integer}};
     for(auto kind:{K::Object,K::ObjectTracker,K::ObjectNearest})
@@ -839,17 +839,25 @@ const std::vector<Definition>& definitions()
         {"sens","Sensitivity",1,0,100000},{"yaw","Yaw",0.022,0,1000},{"pitch","Pitch",0.022,0,1000},
         {"fov_scaled","Scale sensitivity with FOV",0,0,1,P::Boolean},{"base_fov","Base FOV",90,0,179},
         {"legacy_center","Legacy implicit center",0,0,1,P::Boolean},{"legacy_fps","Legacy implicit FPS scaling",0,0,1,P::Boolean},
-        {"xy_ratio","X/Y axis ratio",50,0,100,P::Integer}};
+        {"xy_ratio","X/Y axis ratio",50,0,100,P::Integer},
+        {"action_zone_width","Action zone width (px)",300,0,2048,P::Integer},
+        {"action_zone_height","Action zone height (px)",300,0,2048,P::Integer},
+        {"deceleration_radius_px","Deceleration radius (px)",80,0,2048},
+        {"deceleration_curve","Deceleration curve",1.8,1,3},
+        {"damping_factor","Velocity damping",0.08,0,1},
+        {"inner_deadzone_px","Inner lock radius (px)",5,0,128},
+        {"outer_deadzone_px","Outer unlock radius (px)",10,0,256}};
     delta.textParameters={{"profile_name","Profile name","UNIFIED",128}};
     auto& calibration=defs[static_cast<size_t>(K::MouseCalibration)];
     calibration.parameters.assign(delta.parameters.begin(),delta.parameters.begin()+7);
-    calibration.parameters.push_back(delta.parameters.back());
+    calibration.parameters.push_back(delta.parameters[9]);
     calibration.textParameters=delta.textParameters;
     defs[static_cast<size_t>(K::MouseProfile)].parameters=calibration.parameters;
     defs[static_cast<size_t>(K::MouseProfile)].textParameters=calibration.textParameters;
     defs[static_cast<size_t>(K::MouseProfile)].textParameters[0].label="Calibration label";
     defs[static_cast<size_t>(K::MouseProfile)].textParameters.push_back({"name","Shared name","mouse",128});
-    defs[static_cast<size_t>(K::SharedMouseDelta)].parameters={delta.parameters[7],delta.parameters[8]};
+    defs[static_cast<size_t>(K::SharedMouseDelta)].parameters.assign(
+        delta.parameters.begin()+8,delta.parameters.end());
     delta.title="Mouse delta (combined)";delta.category="Combined nodes";
     calibration.title="Local calibration (legacy)";calibration.category="Combined nodes";
     auto& Stabilization=defs[static_cast<size_t>(K::StabilizationProfileOutput)];
@@ -872,7 +880,7 @@ const std::vector<Definition>& definitions()
         defs[static_cast<size_t>(kind)].parameters={{"virtual_key","Virtual key code (0=None)",2,0,255,P::Integer}};
     auto& capture=defs[static_cast<size_t>(K::CaptureSource)];
     capture.parameters={{"enabled","Enabled",1,0,1,P::Boolean},{"detection_resolution","Detection resolution",320,64,2048,P::Integer},
-        {"capture_fps","Capture FPS (0 unlimited)",120,0,1000,P::Integer},{"monitor_idx","Monitor index",0,0,64,P::Integer},
+        {"capture_fps","Capture FPS (0 unlimited)",60,0,1000,P::Integer},{"monitor_idx","Monitor index",0,0,64,P::Integer},
         {"capture_borders","Capture borders",0,0,1,P::Boolean},{"capture_cursor","Capture cursor",0,0,1,P::Boolean},
         {"virtual_camera_width","Camera width",1280,1,16384,P::Integer},{"virtual_camera_heigth","Camera height",720,1,16384,P::Integer},
         {"udp_port","UDP port",1234,1,65535,P::Integer},{"capture_use_cuda","GPU capture",0,0,1,P::Boolean}};
@@ -2799,8 +2807,13 @@ Actions Service::evaluateDomain(const Context& context,bool vision,bool configur
             case K::ApplyMouseSpeed:out=movement(applyMouseSpeed(inputs[0].movement,inputs[1].number));break;
             case K::SharedMouseDelta:
             {
-                auto converted=applyMouseSpeed(pixelsToCounts({inputs[0].point.x-inputs[2].point.x,inputs[0].point.y-inputs[2].point.y},*shared->calibration),inputs[1].number);
-                if(parameter(settings,"legacy_fps")!=0&&context.captureFps>30)converted=applyMouseSpeed(converted,30/context.captureFps);
+                auto converted=context.mouseDelta?
+                    context.mouseDelta(nodeKey,inputs[0].point,inputs[1].number,inputs[2].point,
+                        settings,shared->calibration->pixelsPerCount):
+                    applyMouseSpeed(pixelsToCounts({inputs[0].point.x-inputs[2].point.x,
+                        inputs[0].point.y-inputs[2].point.y},*shared->calibration),inputs[1].number);
+                if(!context.mouseDelta&&parameter(settings,"legacy_fps")!=0&&context.captureFps>30)
+                    converted=applyMouseSpeed(converted,30/context.captureFps);
                 out=movement(std::move(converted));actions.trackingPoint=inputs[0].point;break;
             }
             case K::Detections:
@@ -2825,7 +2838,7 @@ Actions Service::evaluateDomain(const Context& context,bool vision,bool configur
                 out.valid = false;
                 if (valid && context.mouseDelta)
                 {
-                    out = movement(context.mouseDelta(inputs[0].point, inputs[1].number,inputs[2].point,settings));
+                    out = movement(context.mouseDelta(nodeKey,inputs[0].point,inputs[1].number,inputs[2].point,settings,{}));
                     actions.trackingPoint = inputs[0].point;
                 }
                 break;

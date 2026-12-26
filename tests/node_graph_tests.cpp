@@ -44,7 +44,7 @@ struct Fixture
         context.estimateMotion=[this](int,Point p,const Node&,bool reset){++predictions;return MotionData{p,{10,0},0,!reset,!reset};};
         context.windMotion=[this](int,const Movement& m,const Node&){++winds;return m;};
         context.speedCurve=[](Point,Point,double,const Node& n){return parameter(n,"min_speed");};
-        context.mouseDelta=[](Point p,double speed,Point center,const Node&){Movement m;m.steps.push_back({static_cast<int>((p.x-center.x)*speed),static_cast<int>((p.y-center.y)*speed)});m.pixelScaleX=2;m.pixelScaleY=3;return m;};
+        context.mouseDelta=[](int,Point p,double speed,Point center,const Node&,Point){Movement m;m.steps.push_back({static_cast<int>((p.x-center.x)*speed),static_cast<int>((p.y-center.y)*speed)});m.pixelScaleX=2;m.pixelScaleY=3;return m;};
         context.motionCompensation=[](Point p){return p;};context.inScope=[this](const ObjectData&,double,Point){return inScope;};context.keyDown=[this](int key){return keys[key];};
     }
     void setDetections(std::vector<Detection> objects){auto frame=std::make_shared<DetectionFrame>();frame->objects=std::move(objects);frame->version=1;frame->generation=7;frame->fresh=true;frame->width=320;frame->height=320;context.detections=frame;}
@@ -156,7 +156,7 @@ void testIncompleteAndValidation()
 void testMovementMetadataAndTiming()
 {
     Service s;Fixture f;auto w=emptyWorkspace();auto& g=w.graphs[0];constant(g,1,1,true);g.nodes.push_back(defaultNode(NodeKind::Center,2));constant(g,3,1);auto delta=defaultNode(NodeKind::MouseDelta,4);delta.parameters["legacy_center"]=1;g.nodes.push_back(delta);g.nodes.push_back(defaultNode(NodeKind::NormalizeFps,5));g.nodes.push_back(defaultNode(NodeKind::CaptureFps,6));g.nodes.push_back(defaultNode(NodeKind::trackingOutput,7));g.links={{1,0,7,0},{2,0,4,0},{3,0,4,1},{4,0,5,0},{6,0,5,1},{5,0,7,1}};
-    f.context.captureFps=40;f.context.mouseDelta=[](Point,double,Point,const Node&){Movement m;m.steps={{2,0}};m.preciseCounts={2.99,0};m.hasPreciseCounts=true;m.pixelScaleX=2;m.pixelScaleY=3;return m;};publish(s,w);auto a=s.evaluate(f.context);require(a.tracking&&a.movement.steps[0].dx==2,"FPS scaling must precede original truncation");require(a.movement.pixelScaleX==2&&!a.movement.hasPreciseCounts,"Calibration metadata must survive normalization");
+    f.context.captureFps=40;f.context.mouseDelta=[](int,Point,double,Point,const Node&,Point){Movement m;m.steps={{2,0}};m.preciseCounts={2.99,0};m.hasPreciseCounts=true;m.pixelScaleX=2;m.pixelScaleY=3;return m;};publish(s,w);auto a=s.evaluate(f.context);require(a.tracking&&a.movement.steps[0].dx==2,"FPS scaling must precede original truncation");require(a.movement.pixelScaleX==2&&!a.movement.hasPreciseCounts,"Calibration metadata must survive normalization");
     auto& r=w.graphs[2];constant(r,1,2);constant(r,2,0.25);r.nodes.push_back(defaultNode(NodeKind::Pulse,3));constant(r,4,5);r.nodes.push_back(defaultNode(NodeKind::StabilizationOutput,5));r.links={{1,0,3,0},{2,0,3,1},{3,0,5,0},{4,0,5,1}};publish(s,w);f.context.elapsedSeconds=0.49;require(s.evaluate(f.context).Stabilization,"Pulse duty interval must be active");f.context.elapsedSeconds=0.5;require(!s.evaluate(f.context).Stabilization,"Pulse boundary must turn off");
 }
 struct VisionFixture

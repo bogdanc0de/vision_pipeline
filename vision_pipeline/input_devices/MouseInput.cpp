@@ -469,7 +469,8 @@ public:
         auto makcuSerial = std::make_unique<MakcuConnection>(
             config.makcu_port,
             static_cast<unsigned int>(config.makcu_baudrate),
-            config.makcu_firmware);
+            config.makcu_firmware,
+            config.verbose);
         device_ = std::move(makcuSerial);
     }
 

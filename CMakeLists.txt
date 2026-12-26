@@ -411,6 +411,7 @@ if(MSVC)
         $<$<COMPILE_LANGUAGE:CXX>:/sdl>
         $<$<COMPILE_LANGUAGE:CXX>:/permissive->
         $<$<COMPILE_LANGUAGE:CXX>:/EHsc>
+        $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
     )
 endif()
 
@@ -476,6 +477,7 @@ target_link_libraries(ai PRIVATE
     setupapi
     WindowsApp
     advapi32
+    comdlg32
 )
 
 if(NOT vision_pipeline_USE_CUDA)

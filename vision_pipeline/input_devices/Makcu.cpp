@@ -52,7 +52,8 @@ makcu::MouseButton buttonEnum(int button)
 }
 }
 
-MakcuConnection::MakcuConnection(const std::string& port, unsigned int baud_rate, FirmwareMode mode)
+MakcuConnection::MakcuConnection(const std::string& port, unsigned int baud_rate,
+    FirmwareMode mode, bool verboseLogging)
     : left_active(false)
     , right_active(false)
     , middle_active(false)
@@ -65,6 +66,7 @@ MakcuConnection::MakcuConnection(const std::string& port, unsigned int baud_rate
     , has_sent_move_(false)
     , last_move_succeeded_(false)
     , firmware_mode_(mode)
+    , verbose_logging_(verboseLogging)
     , mediusDev(nullptr)
 {
     std::string selectedPort = isAutomaticPort(port) ? "" : port;
@@ -175,8 +177,10 @@ MakcuConnection::MakcuConnection(const std::string& port, unsigned int baud_rate
 {
 }
 
-MakcuConnection::MakcuConnection(const std::string& port, unsigned int baud_rate, const std::string& firmwareStr)
-    : MakcuConnection(port, baud_rate, firmwareModeFromConfig(port, baud_rate, firmwareStr))
+MakcuConnection::MakcuConnection(const std::string& port, unsigned int baud_rate,
+    const std::string& firmwareStr, bool verboseLogging)
+    : MakcuConnection(port, baud_rate, firmwareModeFromConfig(port, baud_rate, firmwareStr),
+        verboseLogging)
 {
 }
 
@@ -252,7 +256,8 @@ void MakcuConnection::move(int x, int y)
         std::lock_guard<std::mutex> lock(logMutex);
         if (!hasLoggedMove || now - lastMoveLog >= std::chrono::seconds(1))
         {
-            std::cout << "[Makcu] Sent move command via Medius: move(" << x << "," << y << ")" << std::endl;
+            if (verbose_logging_)
+                std::cout << "[Makcu] Sent move command via Medius: move(" << x << "," << y << ")" << std::endl;
             lastMoveLog = now;
             hasLoggedMove = true;
         }
@@ -275,8 +280,9 @@ void MakcuConnection::move(int x, int y)
     std::lock_guard<std::mutex> lock(logMutex);
     if (!hasLoggedMove || now - lastMoveLog >= std::chrono::seconds(1))
     {
-        std::cout << "[Makcu] Sent move command via makcu::Device to " << serial_port_
-                  << ": move(" << x << "," << y << ")" << std::endl;
+        if (verbose_logging_)
+            std::cout << "[Makcu] Sent move command via makcu::Device to " << serial_port_
+                      << ": move(" << x << "," << y << ")" << std::endl;
         lastMoveLog = now;
         hasLoggedMove = true;
     }

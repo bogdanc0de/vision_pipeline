@@ -32,13 +32,13 @@ void draw_overlay()
             OverlayUI::EndSettingRow(row);
         }
 
-        float ui_scale = std::clamp(config.overlay_ui_scale, 0.85f, 1.35f);
+        float ui_scale = std::clamp(config.overlay_ui_scale, 0.80f, 1.50f);
         if (ui_scale != config.overlay_ui_scale)
             config.overlay_ui_scale = ui_scale;
 
         {
             const auto row = OverlayUI::BeginSettingRow("UI Fine Scale");
-            if (ImGui::SliderFloat("##overlay_ui_scale_slider", &ui_scale, 0.85f, 1.35f, "%.2f"))
+            if (ImGui::SliderFloat("##overlay_ui_scale_slider", &ui_scale, 0.80f, 1.50f, "%.2f"))
             {
                 config.overlay_ui_scale = ui_scale;
                 OverlayConfig_MarkDirty();
