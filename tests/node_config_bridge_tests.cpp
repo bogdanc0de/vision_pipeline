@@ -81,7 +81,7 @@ void testTrackingTuningPersistsInTrackerNode()
 void testTrackingControllerAndDirectMlDefaultsMigrate()
 {
     auto c=settings();auto workspace=defaults();migrateLegacySettings(workspace,c,true);
-    const auto& delta=first(workspace,NodeKind::MouseDelta);
+    const auto& delta=first(workspace,NodeKind::SharedMouseDelta);
     require(parameter(delta,"action_zone_width")==280&&parameter(delta,"action_zone_height")==260,
         "Action-zone dimensions were not migrated");
     require(parameter(delta,"deceleration_radius_px")==95&&parameter(delta,"deceleration_curve")==2.1,
@@ -94,7 +94,7 @@ void testTrackingControllerAndDirectMlDefaultsMigrate()
     Workspace loaded;require(deserialize(encoded,loaded,error),error.c_str());
     c.action_zone_width=300;c.deceleration_curve=1.2f;
     migrateLegacySettings(loaded,c);
-    const auto& persisted=first(loaded,NodeKind::MouseDelta);
+    const auto& persisted=first(loaded,NodeKind::SharedMouseDelta);
     require(parameter(persisted,"action_zone_width")==280&&parameter(persisted,"deceleration_curve")==2.1,
         "Serialized controller settings were overwritten after reload");
     const auto shared=defaultNode(NodeKind::SharedMouseDelta,9001);

@@ -529,8 +529,14 @@ NodeGraph::Movement MouseThread::graphMouseDelta(double pointX,double pointY,dou
     const double innerRadius=std::max(0.0,NodeGraph::parameter(node,"inner_deadzone_px"));
     const double outerRadius=std::max(innerRadius,NodeGraph::parameter(node,"outer_deadzone_px"));
     bool& deadzoneLocked=graphDeadzoneLocks[nodeKey>=0?nodeKey:node.id];
-    if (deadzoneLocked ? distance>outerRadius : distance<=innerRadius)
-        deadzoneLocked=!deadzoneLocked;
+    if(deadzoneLocked)
+    {
+        if(distance>outerRadius)deadzoneLocked=false;
+    }
+    else if(distance<=innerRadius)
+    {
+        deadzoneLocked=true;
+    }
     if (deadzoneLocked)
         return movement;
 
@@ -569,7 +575,10 @@ NodeGraph::Movement MouseThread::graphMouseDelta(double pointX,double pointY,dou
     }
     movement.pixelScaleX=calibration.x;movement.pixelScaleY=calibration.y;
     movement.preciseCounts={dx,dy};movement.hasPreciseCounts=true;
-    const int x=static_cast<int>(std::clamp(dx,-32767.0,32767.0)),y=static_cast<int>(std::clamp(dy,-32767.0,32767.0));
+    int x=static_cast<int>(std::clamp(std::round(dx),-32767.0,32767.0));
+    int y=static_cast<int>(std::clamp(std::round(dy),-32767.0,32767.0));
+    if(dx!=0.0&&x==0)x=dx>0.0?1:-1;
+    if(dy!=0.0&&y==0)y=dy>0.0?1:-1;
     if(x||y)movement.steps.push_back({x,y});
     return movement;
 }
