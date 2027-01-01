@@ -645,6 +645,9 @@ message(STATUS "C++/WinRT include: ${vision_pipeline_CPPWINRT_INCLUDE_DIR}")
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(pipeline_diagnostics_tests "${CMAKE_SOURCE_DIR}/tests/pipeline_diagnostics_tests.cpp")
+    target_include_directories(pipeline_diagnostics_tests PRIVATE "${SRC_DIR}")
+    add_test(NAME pipeline_diagnostics_regressions COMMAND pipeline_diagnostics_tests)
     add_executable(esp32_hid_input_tests
         "${CMAKE_SOURCE_DIR}/tests/esp32_hid_input_tests.cpp"
         "${SRC_DIR}/input/esp32_hid_input.cpp"

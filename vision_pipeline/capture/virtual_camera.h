@@ -25,6 +25,7 @@ public:
     ~VirtualCameraCapture() override;
 
     cv::Mat GetNextFrameCpu() override;
+    int GetSelectedBackend() const { return selectedBackend_.load(); }
 
     static std::vector<std::string> GetAvailableVirtualCameras(bool forceRescan = false);
     static void ClearCachedCameraList();
@@ -39,7 +40,7 @@ private:
     int roiHeight_{ 0 };
     std::string selectedCameraName_;
     std::string selectedDeviceName_;
-    int selectedBackend_{ cv::CAP_ANY };
+    std::atomic<int> selectedBackend_{ cv::CAP_ANY };
     std::string negotiatedFourcc_;
     int captureFps_{ 0 };
     bool verbose_{ false };

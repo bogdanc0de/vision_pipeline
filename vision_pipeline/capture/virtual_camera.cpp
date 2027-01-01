@@ -8,6 +8,7 @@
 #include <mfidl.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <iostream>
 #include <iterator>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "virtual_camera.h"
+#include "capture_mode_policy.h"
 #include "other_tools.h"
 
 #pragma comment(lib, "strmiids.lib")
@@ -348,23 +350,29 @@ std::vector<int> BuildOpenOrder(const std::vector<CameraCandidate>& candidates, 
 
 bool TryOpenCandidate(
     const CameraCandidate& candidate,
-    cv::VideoCapture& cap,
-    bool verbose)
+    cv::VideoCapture& cap)
 {
     cap.release();
-    cap.open(candidate.index, candidate.backend);
-    if (!cap.isOpened())
-        return false;
-
-    cap.set(cv::CAP_PROP_BUFFERSIZE, 1);
-    cap.set(cv::CAP_PROP_READ_TIMEOUT_MSEC, 500);
-
-    if (verbose)
+    try
     {
-        std::cout << "[VirtualCamera] Opened '" << candidate.displayName
-                  << "' using " << BackendToString(candidate.backend)
-                  << " index=" << candidate.index << std::endl;
+        cap.open(candidate.index, candidate.backend);
+        if (!cap.isOpened())
+        {
+            std::cerr << "[VirtualCamera] " << BackendToString(candidate.backend)
+                      << " index=" << candidate.index << " failed to open" << std::endl;
+            return false;
+        }
     }
+    catch (const cv::Exception& e)
+    {
+        std::cerr << "[VirtualCamera] " << BackendToString(candidate.backend)
+                  << " index=" << candidate.index << " open error: " << e.what() << std::endl;
+        cap.release();
+        return false;
+    }
+    std::cout << "[VirtualCamera] Opened '" << candidate.displayName
+              << "' using " << BackendToString(candidate.backend)
+              << " index=" << candidate.index << std::endl;
     return true;
 }
 
@@ -402,11 +410,6 @@ VirtualCameraCapture::VirtualCameraCapture(
     if (candidates.empty())
         candidates = GetCameraCandidates(true);
 
-    if (candidates.empty())
-    {
-        throw std::runtime_error("[VirtualCamera] No camera devices found");
-    }
-
     const std::string requestedName = selectedCameraName_;
     if (!requestedName.empty() && OtherTools::ToLowerAscii(OtherTools::TrimAscii(requestedName)) != "none")
     {
@@ -430,22 +433,84 @@ VirtualCameraCapture::VirtualCameraCapture(
             if (idx < 0 || idx >= static_cast<int>(list.size()))
                 continue;
 
-            if (TryOpenCandidate(list[idx], *cap_, verbose_))
+            if (TryOpenCandidate(list[idx], *cap_))
             {
                 selectedCameraName_ = list[idx].displayName;
                 selectedDeviceName_ = list[idx].deviceName;
                 selectedBackend_ = list[idx].backend;
+                if (!requestedName.empty() &&
+                    OtherTools::ToLowerAscii(OtherTools::TrimAscii(requestedName)) != "none" &&
+                    OtherTools::ToLowerAscii(OtherTools::TrimAscii(requestedName)) != "auto" &&
+                    !OtherTools::ContainsCaseInsensitive(list[idx].displayName, requestedName))
+                    std::cerr << "[VirtualCamera] Warning: selected device differs from requested '"
+                              << requestedName << "'" << std::endl;
                 return true;
             }
         }
         return false;
     };
 
-    opened = openByOrder(candidates);
+    if (FindExactNameMatch(candidates, requestedName) < 0)
+    {
+        const auto suffix = requestedName.rfind(" [");
+        if (suffix != std::string::npos && requestedName.back() == ']')
+        {
+            const auto hash = requestedName.find(" #", suffix);
+            if (hash != std::string::npos)
+            {
+                const std::string backendName = requestedName.substr(suffix + 2, hash - suffix - 2);
+                const int backend = backendName == "DSHOW" ? cv::CAP_DSHOW :
+                    backendName == "MSMF" ? cv::CAP_MSMF : cv::CAP_ANY;
+                int index = -1;
+                const char* first = requestedName.data() + hash + 2;
+                const char* last = requestedName.data() + requestedName.size() - 1;
+                const auto parsed = std::from_chars(first, last, index);
+                if (backend != cv::CAP_ANY && parsed.ec == std::errc{} &&
+                    parsed.ptr == last && index >= 0)
+                {
+                    CameraCandidate candidate{requestedName, "", index, backend};
+                    if (TryOpenCandidate(candidate, *cap_))
+                    {
+                        selectedCameraName_ = candidate.displayName;
+                        selectedDeviceName_.clear();
+                        selectedBackend_ = backend;
+                        opened = true;
+                        std::cerr << "[VirtualCamera] Warning: device identity could not be verified; "
+                                     "confirm that it is the requested camera." << std::endl;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!opened)
+        opened = openByOrder(candidates);
     if (!opened)
     {
         candidates = GetCameraCandidates(true);
         opened = openByOrder(candidates);
+    }
+
+    if (!opened)
+    {
+        opened = TryCaptureIndices(cv::CAP_DSHOW, cv::CAP_MSMF, [&](int backend, int index)
+        {
+            CameraCandidate candidate;
+            candidate.index = index;
+            candidate.backend = backend;
+            candidate.displayName = "unidentified [" + BackendToString(backend) +
+                " #" + std::to_string(index) + "]";
+            if (TryOpenCandidate(candidate, *cap_))
+            {
+                selectedCameraName_ = candidate.displayName;
+                selectedDeviceName_.clear();
+                selectedBackend_ = backend;
+                std::cerr << "[VirtualCamera] Warning: opened an unidentified device; "
+                             "verify that it is the requested camera." << std::endl;
+                return true;
+            }
+            return false;
+        });
     }
 
     if (!opened || !cap_ || !cap_->isOpened())
@@ -469,72 +534,59 @@ VirtualCameraCapture::VirtualCameraCapture(
         h = requestedHeight;
     }
 
-    const auto negotiateFormat = [&]()
+    const std::array<int, 3> preferredFormats{
+        Fourcc('M', 'J', 'P', 'G'),
+        Fourcc('N', 'V', '1', '2'),
+        Fourcc('Y', 'U', 'Y', '2')
+    };
+    const auto tryMode = [&](const CaptureMode& mode)
     {
-        const int preferredFormats[] = {
-            Fourcc('M', 'J', 'P', 'G'),
-            Fourcc('N', 'V', '1', '2'),
-            Fourcc('Y', 'U', 'Y', '2')
-        };
-        negotiatedFourcc_.clear();
-        bool accepted = false;
-        for (const int format : preferredFormats)
+        try
         {
-        cap_->set(cv::CAP_PROP_BUFFERSIZE, 1);
-        cap_->set(cv::CAP_PROP_FOURCC, format);
-        cap_->set(cv::CAP_PROP_FRAME_WIDTH, even(w));
-        cap_->set(cv::CAP_PROP_FRAME_HEIGHT, even(h));
-            if (captureFps_ > 0)
-                cap_->set(cv::CAP_PROP_FPS, captureFps_);
-
-            const int actual = static_cast<int>(cap_->get(cv::CAP_PROP_FOURCC));
+            cap_->set(cv::CAP_PROP_FOURCC, mode.fourcc);
+            cap_->set(cv::CAP_PROP_FRAME_WIDTH, even(mode.width));
+            cap_->set(cv::CAP_PROP_FRAME_HEIGHT, even(mode.height));
+            if (mode.fps > 0)
+                cap_->set(cv::CAP_PROP_FPS, mode.fps);
+            if (!cap_->set(cv::CAP_PROP_BUFFERSIZE, 1))
+                std::cerr << "[VirtualCamera] Warning: buffer size could not be set to 1" << std::endl;
+            const int actualFormat = static_cast<int>(cap_->get(cv::CAP_PROP_FOURCC));
             const double actualFps = cap_->get(cv::CAP_PROP_FPS);
-            if (actual == format && (captureFps_ < 100 || actualFps >= 90.0))
+            const bool fpsMismatch = mode.fps > 0 &&
+                (actualFps <= 0 || actualFps < mode.fps * 0.95);
+            if (actualFormat != mode.fourcc || (fpsMismatch && mode.fps >= 100))
             {
-                negotiatedFourcc_ = FourccToString(actual);
-                accepted = true;
-                break;
+                std::cerr << "[VirtualCamera] Warning: requested " << FourccToString(mode.fourcc)
+                          << " " << mode.width << "x" << mode.height << " @ " << mode.fps
+                          << " FPS, reported " << FourccToString(actualFormat) << " @ "
+                          << actualFps << " FPS; trying another mode" << std::endl;
+                return false;
             }
-            if (actual == format)
-                negotiatedFourcc_ = FourccToString(actual);
+            if (fpsMismatch)
+                std::cerr << "[VirtualCamera] Warning: requested " << mode.fps
+                          << " FPS; backend reports " << actualFps
+                          << " FPS (zero means unavailable)" << std::endl;
+            negotiatedFourcc_ = FourccToString(actualFormat);
+            captureFps_ = mode.fps;
+            return true;
         }
-        if (negotiatedFourcc_.empty())
-            negotiatedFourcc_ = FourccToString(static_cast<int>(cap_->get(cv::CAP_PROP_FOURCC)));
-        cap_->set(cv::CAP_PROP_CONVERT_RGB, negotiatedFourcc_ == "NV12" ? 0 : 1);
-        return accepted;
-    };
-    const auto updateActualDimensions = [&]()
-    {
-        const int actualWidth = static_cast<int>(cap_->get(cv::CAP_PROP_FRAME_WIDTH));
-        const int actualHeight = static_cast<int>(cap_->get(cv::CAP_PROP_FRAME_HEIGHT));
-        if (actualWidth > 0)
-            w = actualWidth;
-        if (actualHeight > 0)
-            h = actualHeight;
-    };
-    bool formatAccepted = negotiateFormat();
-    updateActualDimensions();
-
-    if (captureFps_ >= 100 && (w >= 1920 || autoMode) && cap_->get(cv::CAP_PROP_FPS) < 90.0)
-    {
-        if (verbose_)
+        catch (const cv::Exception& e)
         {
-            std::cout << "[VirtualCamera] Actual capture format: " << negotiatedFourcc_ << ", " << w << "x" << h << " @ " << cap_->get(cv::CAP_PROP_FPS) << " FPS" << std::endl;
-            std::cout << "[VirtualCamera] FPS is " << cap_->get(cv::CAP_PROP_FPS)
-                      << " at 1080p. Falling back to 1280x720 @ 120 FPS." << std::endl;
+            std::cerr << "[VirtualCamera] Warning: mode " << FourccToString(mode.fourcc)
+                      << " @ " << mode.fps << " FPS failed: " << e.what() << std::endl;
+            return false;
         }
-        w = 1280;
-        h = 720;
-        captureFps_ = 120;
-
-        cap_->set(cv::CAP_PROP_FRAME_WIDTH, even(w));
-        cap_->set(cv::CAP_PROP_FRAME_HEIGHT, even(h));
-        cap_->set(cv::CAP_PROP_FPS, captureFps_);
-        formatAccepted = negotiateFormat();
-        updateActualDimensions();
-    }
-    if (!formatAccepted)
+    };
+    if (!TryCaptureModes(w, h, captureFps_, autoMode, preferredFormats, tryMode))
         throw std::runtime_error("[VirtualCamera] Unable to negotiate a preferred capture format and frame rate");
+    cap_->set(cv::CAP_PROP_CONVERT_RGB, negotiatedFourcc_ == "NV12" ? 0 : 1);
+    cap_->set(cv::CAP_PROP_READ_TIMEOUT_MSEC, 500);
+    const int actualWidth = static_cast<int>(cap_->get(cv::CAP_PROP_FRAME_WIDTH));
+    const int actualHeight = static_cast<int>(cap_->get(cv::CAP_PROP_FRAME_HEIGHT));
+    if (actualWidth <= 0 || actualHeight <= 0)
+        throw std::runtime_error("[VirtualCamera] Capture dimensions are unavailable");
+    w = actualWidth;
+    h = actualHeight;
 
     captureWidth = std::max(2, w);
     captureHeight = std::max(2, h);
@@ -545,17 +597,14 @@ VirtualCameraCapture::VirtualCameraCapture(
     }
     SetSourceDimensions(captureWidth, captureHeight);
 
+    std::cout << "[VirtualCamera] Actual capture: " << selectedCameraName_
+              << " backend=" << cap_->getBackendName() << ' '
+              << captureWidth << 'x' << captureHeight << " @ "
+              << cap_->get(cv::CAP_PROP_FPS) << " FPS, FOURCC="
+              << negotiatedFourcc_ << std::endl;
+
     stopReader_.store(false, std::memory_order_relaxed);
     readerThread_ = std::thread(&VirtualCameraCapture::ReadFrames, this);
-
-    if (verbose_)
-    {
-        std::cout << "[VirtualCamera] Selected camera: " << selectedCameraName_ << std::endl;
-        std::cout << "[VirtualCamera] Actual capture: "
-                  << captureWidth << 'x' << captureHeight << " @ "
-                  << cap_->get(cv::CAP_PROP_FPS) << " FPS, FOURCC="
-                  << negotiatedFourcc_ << std::endl;
-    }
 }
 
 VirtualCameraCapture::~VirtualCameraCapture()
@@ -651,20 +700,19 @@ bool VirtualCameraCapture::TryFallbackToDirectShow()
     const auto candidates = GetCameraCandidates(false);
     for (const auto& candidate : candidates)
     {
-        if (candidate.backend != cv::CAP_DSHOW ||
+        if (selectedDeviceName_.empty() || candidate.backend != cv::CAP_DSHOW ||
             !OtherTools::ContainsCaseInsensitive(candidate.deviceName, selectedDeviceName_))
             continue;
 
         cap_->release();
-        if (!TryOpenCandidate(candidate, *cap_, verbose_))
+        if (!TryOpenCandidate(candidate, *cap_))
             continue;
-        selectedBackend_ = candidate.backend;
-        selectedCameraName_ = candidate.displayName;
         cap_->set(cv::CAP_PROP_FOURCC, Fourcc('M', 'J', 'P', 'G'));
         cap_->set(cv::CAP_PROP_FRAME_WIDTH, even(captureWidth));
         cap_->set(cv::CAP_PROP_FRAME_HEIGHT, even(captureHeight));
         if (captureFps_ > 0)
             cap_->set(cv::CAP_PROP_FPS, captureFps_);
+        cap_->set(cv::CAP_PROP_BUFFERSIZE, 1);
         negotiatedFourcc_ = FourccToString(static_cast<int>(cap_->get(cv::CAP_PROP_FOURCC)));
         if (negotiatedFourcc_ != "MJPG")
         {
@@ -672,6 +720,18 @@ bool VirtualCameraCapture::TryFallbackToDirectShow()
             continue;
         }
         cap_->set(cv::CAP_PROP_CONVERT_RGB, negotiatedFourcc_ == "NV12" ? 0 : 1);
+        selectedBackend_ = candidate.backend;
+        selectedCameraName_ = candidate.displayName;
+        {
+            std::lock_guard<std::mutex> lock(captureDiagnosticsMutex);
+            activeCaptureBackend = "VirtualCam-DSHOW";
+        }
+        std::cout << "[VirtualCamera] Actual capture: " << candidate.displayName
+                  << " backend=" << cap_->getBackendName()
+                  << ' ' << cap_->get(cv::CAP_PROP_FRAME_WIDTH) << 'x'
+                  << cap_->get(cv::CAP_PROP_FRAME_HEIGHT) << " @ "
+                  << cap_->get(cv::CAP_PROP_FPS) << " FPS, FOURCC="
+                  << negotiatedFourcc_ << std::endl;
         if (verbose_)
             std::cout << "[VirtualCamera] Reader stalled; switched to DSHOW MJPG" << std::endl;
         return true;

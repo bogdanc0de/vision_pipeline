@@ -47,7 +47,7 @@ capture_use_cuda = true
 | `udp_ip` | `0.0.0.0` | Sender IP filter for UDP capture. Use `0.0.0.0` to accept frames from any sender. |
 | `udp_port` | `1234` | UDP capture port. |
 | `detection_resolution` | `512` | Square scan-window/inference size. Valid values are `160`, `320`, `384`, `416`, `512`, and `640`. Higher can improve detail but costs performance. |
-| `capture_fps` | `120` | Requested capture rate. Virtual cameras try MJPG first; DirectShow candidates receive the highest automatic-selection priority. |
+| `capture_fps` | `120` | Requested capture rate. Virtual cameras try MJPG first; DirectShow candidates receive the highest automatic-selection priority. If a high-rate mode is unavailable, capture also tries 60 FPS and logs the reported mode. |
 | `monitor_idx` | `0` | Monitor index for monitor capture. |
 | `circle_fov_enabled` | `true` | Enables the current circular FOV limiter. |
 | `circle_fov_radius_percent` | `100` | Circle FOV radius as a percent of the processed capture area. Clamped to `1..100`. |
@@ -56,6 +56,11 @@ capture_use_cuda = true
 | `virtual_camera_name` | `NVision 2.0 [DSHOW #0]` | Camera name/backend identity for virtual-camera capture. DirectShow candidates are preferred; the selected backend suffix is retained. |
 | `virtual_camera_width` | `1280` | Requested virtual camera width. |
 | `virtual_camera_heigth` | `720` | Requested virtual camera height. The key is currently spelled `heigth` in the config for compatibility. |
+
+If enumerated cameras cannot be opened, capture probes indices 0 through 5
+with DirectShow and Media Foundation. Index numbering can differ between
+backends; an unidentified device may not be the requested camera. Check the
+console for attempted devices, warnings, and the reported capture mode.
 
 ### UDP Capture
 
