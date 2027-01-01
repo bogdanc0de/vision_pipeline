@@ -379,7 +379,7 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
         std::string activeCapturerMethod;
         std::string latestCreateError;
         CaptureRetryBackoff captureBackoff;
-        auto publishActiveBackend = [&](const std::string& method)
+        auto publishActiveBackend = [&](const std::string& method, const IScreenCapture* capture = nullptr)
         {
             std::string label = method;
             if (method == "duplication_api")
@@ -394,11 +394,10 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
                 label = "WinRT";
             else if (method == "virtual_camera")
             {
-                std::string camera = currentCfg.virtual_camera_name;
-                std::transform(camera.begin(), camera.end(), camera.begin(),
-                    [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
-                label = camera.find("MSMF") != std::string::npos
-                    ? "VirtualCam-MSMF" : "VirtualCam-DSHOW";
+                const auto* camera = dynamic_cast<const VirtualCameraCapture*>(capture);
+                const int backend = camera ? camera->GetSelectedBackend() : cv::CAP_ANY;
+                label = backend == cv::CAP_MSMF ? "VirtualCam-MSMF" :
+                    backend == cv::CAP_DSHOW ? "VirtualCam-DSHOW" : "VirtualCam-unknown";
             }
             else if (method == "udp_capture")
                 label = "UDP";
@@ -569,7 +568,7 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
         };
 
         std::unique_ptr<IScreenCapture> capturer = initiallyRequested?createCapturer(currentCfg, captureWidth, captureHeight):nullptr;
-        publishActiveBackend(activeCapturerMethod);
+        publishActiveBackend(activeCapturerMethod, capturer.get());
         resetCaptureBackoff();
         publishCaptureSourceSize(capturer.get());
         auto lastCapturerCreateAttempt = std::chrono::steady_clock::now();
@@ -735,7 +734,7 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
                     VirtualCameraCapture::GetAvailableVirtualCameras(true);
 
                 capturer = createCapturer(currentCfg, captureWidth, captureHeight);
-                publishActiveBackend(activeCapturerMethod);
+                publishActiveBackend(activeCapturerMethod, capturer.get());
                 publishCaptureSourceSize(capturer.get());
                 if (!capturer)
                 {
@@ -772,7 +771,7 @@ void captureThread(int CAPTURE_WIDTH, int CAPTURE_HEIGHT)
                         VirtualCameraCapture::GetAvailableVirtualCameras(true);
 
                     capturer = createCapturer(currentCfg, captureWidth, captureHeight);
-                    publishActiveBackend(activeCapturerMethod);
+                    publishActiveBackend(activeCapturerMethod, capturer.get());
                     publishCaptureSourceSize(capturer.get());
                     lastCapturerCreateAttempt = now;
 
